@@ -5,8 +5,8 @@ process.env.NODE_ENV = 'test';
 
 const { createApp } = await import('../src/app.js');
 const { DUMMY_PARTIES } = await import('../src/db/seedVoters.data.js');
-const { normalizePartyCode, normalizeWardNo } = await import('../src/repositories/voter.repository.js');
-const { DEFAULT_VOTER_STATUS, buildStatusColorCounts, resolveVoterColorStatus } = await import('../src/constants/voterStatus.js');
+const { normalizePartyCode, normalizeWardList, normalizeWardNo } = await import('../src/repositories/voter.repository.js');
+const { DEFAULT_VOTER_STATUS, buildStatusColorCounts, buildVoterDistributionSegments, resolveVoterColorStatus } = await import('../src/constants/voterStatus.js');
 
 function createInMemoryRepos() {
   const admins = [];
@@ -101,7 +101,6 @@ function createInMemoryRepos() {
             serialNumber: member.serialNumber,
             colorCode: resolvedStatus.colorCode,
             status: resolvedStatus.status,
-            hasVoted: member.hasVoted,
             isVisited: resolvedStatus.isVisited,
             family: { ...familyRecord },
             createdAt: new Date().toISOString(),
@@ -264,11 +263,9 @@ function createInMemoryRepos() {
         .sort((a, b) => b.id - a.id);
       const partyTotalVoters = voters.filter((v) => v.partyId === e.party_id).length;
       const rawMap = new Map();
-      let votedCount = 0;
       for (const v of visited) {
         const key = v.colorCode ?? 'pending';
         rawMap.set(key, (rawMap.get(key) ?? 0) + 1);
-        if (v.hasVoted) votedCount += 1;
       }
 
       const { counts, statusColors } = buildStatusColorCounts(rawMap, visited.length);
@@ -293,7 +290,6 @@ function createInMemoryRepos() {
             partyTotalVoters > 0
               ? Number(((visited.length / partyTotalVoters) * 100).toFixed(2))
               : 0,
-          votedCount,
           counts,
           statusColors,
         },
@@ -311,7 +307,6 @@ function createInMemoryRepos() {
       wardCount: pWards.length,
       familyCount: pFamilies.length,
       voterCount: pVoters.length,
-      votedCount: pVoters.filter((v) => v.hasVoted).length,
     };
   };
 
@@ -322,7 +317,6 @@ function createInMemoryRepos() {
       ...w,
       familyCount: wFamilies.length,
       voterCount: wVoters.length,
-      votedCount: wVoters.filter((v) => v.hasVoted).length,
     };
   };
 
@@ -369,10 +363,10 @@ function createInMemoryRepos() {
       parties.push(record);
       return this.findPartyByCode(code);
     },
-    async listWards({ partyCode, wardNo, state, city, search, colorCode, status, hasVoted } = {}) {
+    async listWards({ partyCode, wardNo, state, city, search, colorCode, status } = {}) {
       const code = normalizePartyCode(partyCode);
       const normalizedWard = normalizeWardNo(wardNo);
-      const hasVoterFilter = Boolean(colorCode || status || hasVoted !== undefined);
+      const hasVoterFilter = Boolean(colorCode || status);
 
       return wards
         .filter((w) => {
@@ -400,7 +394,6 @@ function createInMemoryRepos() {
             if (v.wardId !== w.id) return false;
             if (colorCode && v.colorCode !== colorCode) return false;
             if (status && v.status !== status) return false;
-            if (hasVoted !== undefined && v.hasVoted !== hasVoted) return false;
             return true;
           });
           const matchingFamilyIds = new Set(matchingVoters.map((v) => v.familyId));
@@ -409,7 +402,6 @@ function createInMemoryRepos() {
             ...w,
             familyCount: hasVoterFilter ? matchingFamilyIds.size : allFamilies.length,
             voterCount: matchingVoters.length,
-            votedCount: matchingVoters.filter((v) => v.hasVoted).length,
           };
         })
         .filter((w) => !hasVoterFilter || w.voterCount > 0);
@@ -438,7 +430,6 @@ function createInMemoryRepos() {
           totalWards: 0,
           totalPollingBooths: 0,
           listedVotersCount: 0,
-          votedCount: 0,
           totalFamilies: 0,
           statusBreakdown: [],
         };
@@ -449,11 +440,10 @@ function createInMemoryRepos() {
         if (!wardIds.has(v.wardId)) return false;
         if (filters.colorCode && v.colorCode !== filters.colorCode) return false;
         if (filters.status && v.status !== filters.status) return false;
-        if (filters.hasVoted !== undefined && v.hasVoted !== filters.hasVoted) return false;
         return true;
       });
 
-      const hasVoterFilter = Boolean(filters.colorCode || filters.status || filters.hasVoted !== undefined);
+      const hasVoterFilter = Boolean(filters.colorCode || filters.status);
       const booths = new Set();
       if (hasVoterFilter) {
         for (const v of matchedVoters) {
@@ -492,12 +482,11 @@ function createInMemoryRepos() {
         totalWards: matchedWards.length,
         totalPollingBooths: booths.size,
         listedVotersCount: matchedWards.reduce((sum, w) => sum + w.voterCount, 0),
-        votedCount: matchedWards.reduce((sum, w) => sum + w.votedCount, 0),
         totalFamilies: matchedWards.reduce((sum, w) => sum + w.familyCount, 0),
         statusBreakdown: Array.from(breakdownMap.values()).sort((a, b) => b.count - a.count),
       };
     },
-    async findWardByNo(wardNo, { partyCode, search, hasVoted, colorCode, status } = {}) {
+    async findWardByNo(wardNo, { partyCode, search, colorCode, status } = {}) {
       const normalized = normalizeWardNo(wardNo);
       const code = normalizePartyCode(partyCode);
       const ward = wards.find((w) => w.wardNo === normalized && (!code || w.partyCode === code));
@@ -507,7 +496,6 @@ function createInMemoryRepos() {
         partyCode: ward.partyCode,
         wardNo: normalized,
         search,
-        hasVoted,
         colorCode,
         status,
       });
@@ -598,7 +586,6 @@ function createInMemoryRepos() {
         serialNumber: payload.serialNumber ?? 1,
         colorCode: resolvedStatus.colorCode,
         status: resolvedStatus.status,
-        hasVoted: Boolean(payload.hasVoted),
         isVisited: resolvedStatus.isVisited,
         family: { ...familyRecord },
         createdAt: new Date().toISOString(),
@@ -637,7 +624,7 @@ function createInMemoryRepos() {
       const members = voters.filter((v) => v.familyId === id);
       return { ...family, memberCount: members.length, members };
     },
-    async listVoters({ partyCode, search, familyId, state, city, wardNo, hasVoted, colorCode, status } = {}) {
+    async listVoters({ partyCode, search, familyId, state, city, wardNo, colorCode, status } = {}) {
       const normalizedWard = normalizeWardNo(wardNo);
       const code = normalizePartyCode(partyCode);
       return voters.filter((v) => {
@@ -646,7 +633,6 @@ function createInMemoryRepos() {
         if (state && v.family.state !== state) return false;
         if (city && v.family.city !== city) return false;
         if (normalizedWard && v.family.wardNo !== normalizedWard) return false;
-        if (hasVoted !== undefined && v.hasVoted !== hasVoted) return false;
         if (colorCode && v.colorCode !== colorCode) return false;
         if (status && v.status !== status) return false;
         if (search) {
@@ -685,46 +671,58 @@ function createInMemoryRepos() {
     async findVoterById(id) {
       return voters.find((v) => v.id === id) ?? null;
     },
-    async updateVoteStatus(id, hasVoted) {
+    async updateColorStatus(
+      id,
+      { colorCode, status, isVisited, visitedByExecutiveId, applyToFamily = false }
+    ) {
       const voter = voters.find((v) => v.id === id);
       if (!voter) return null;
-      voter.hasVoted = hasVoted;
-      return voter;
-    },
-    async updateColorStatus(id, { colorCode, status, isVisited, visitedByExecutiveId }) {
-      const voter = voters.find((v) => v.id === id);
-      if (!voter) return null;
-      voter.colorCode = colorCode ?? null;
-      voter.status = status;
-      voter.isVisited = isVisited !== undefined ? Boolean(isVisited) : status !== 'pending';
-      if (!voter.isVisited) {
-        voter.visitedByExecutiveId = null;
-        voter.visitedAt = null;
-      } else if (visitedByExecutiveId !== undefined && visitedByExecutiveId !== null) {
-        voter.visitedByExecutiveId = visitedByExecutiveId;
-        voter.visitedAt = new Date().toISOString();
-      } else if (!voter.visitedAt) {
-        voter.visitedAt = new Date().toISOString();
+
+      const targets = applyToFamily
+        ? voters.filter((v) => v.familyId === voter.familyId)
+        : [voter];
+
+      for (const target of targets) {
+        target.colorCode = colorCode ?? null;
+        target.status = status;
+        target.isVisited = isVisited !== undefined ? Boolean(isVisited) : status !== 'pending';
+        if (!target.isVisited) {
+          target.visitedByExecutiveId = null;
+          target.visitedAt = null;
+        } else if (visitedByExecutiveId !== undefined && visitedByExecutiveId !== null) {
+          target.visitedByExecutiveId = visitedByExecutiveId;
+          target.visitedAt = new Date().toISOString();
+        } else if (!target.visitedAt) {
+          target.visitedAt = new Date().toISOString();
+        }
       }
-      return voter;
+
+      if (!applyToFamily) return voter;
+      const family = families.find((f) => f.id === voter.familyId);
+      const members = voters.filter((v) => v.familyId === voter.familyId);
+      return {
+        ...voter,
+        family: family ? { ...family, memberCount: members.length, members } : voter.family,
+      };
     },
-    async getStatusColorReport({ partyCode, wardNo, boothId, state, city, hasVoted } = {}) {
-      const normalizedWard = normalizeWardNo(wardNo);
-      const code = normalizePartyCode(partyCode);
+    async getStatusColorReport(filters = {}) {
+      const code = normalizePartyCode(filters.partyCode);
+      const wardList = normalizeWardList(filters.wardNos ?? filters.wardNo);
       const matched = voters.filter((v) => {
         if (code && v.partyCode !== code) return false;
-        if (normalizedWard && v.family.wardNo !== normalizedWard) return false;
-        if (boothId !== undefined && v.family.boothId !== boothId) return false;
-        if (state && v.family.state !== state) return false;
-        if (city && v.family.city !== city) return false;
-        if (hasVoted !== undefined && v.hasVoted !== hasVoted) return false;
+        if (wardList.length && !wardList.includes(v.family.wardNo)) return false;
+        const effectiveDate = String(v.visitedAt ?? v.createdAt).slice(0, 10);
+        if (filters.startDate && effectiveDate < filters.startDate) return false;
+        if (filters.endDate && effectiveDate > filters.endDate) return false;
+        if (filters.boothId !== undefined && v.family.boothId !== filters.boothId) return false;
+        if (filters.state && v.family.state !== filters.state) return false;
+        if (filters.city && v.family.city !== filters.city) return false;
         return true;
       });
 
       const rawMap = new Map();
       let visitedVoters = 0;
       let pendingVoters = 0;
-      let votedCount = 0;
       const wardGroups = new Map();
 
       for (const v of matched) {
@@ -732,7 +730,6 @@ function createInMemoryRepos() {
         rawMap.set(key, (rawMap.get(key) ?? 0) + 1);
         if (v.isVisited) visitedVoters += 1;
         else pendingVoters += 1;
-        if (v.hasVoted) votedCount += 1;
 
         const wKey = `${v.partyCode ?? ''}:${v.family.wardNo}`;
         if (!wardGroups.has(wKey)) {
@@ -772,22 +769,23 @@ function createInMemoryRepos() {
         totalVoters: matched.length,
         visitedVoters,
         pendingVoters,
-        votedCount,
         counts,
         statusColors,
         byWard,
       };
     },
-    async getReportStats({ partyCode, wardNo, boothId, state, city, hasVoted } = {}) {
-      const normalizedWard = normalizeWardNo(wardNo);
-      const code = normalizePartyCode(partyCode);
+    async getReportStats(filters = {}) {
+      const code = normalizePartyCode(filters.partyCode);
+      const wardList = normalizeWardList(filters.wardNos ?? filters.wardNo);
       const matched = voters.filter((v) => {
         if (code && v.partyCode !== code) return false;
-        if (normalizedWard && v.family.wardNo !== normalizedWard) return false;
-        if (boothId !== undefined && v.family.boothId !== boothId) return false;
-        if (state && v.family.state !== state) return false;
-        if (city && v.family.city !== city) return false;
-        if (hasVoted !== undefined && v.hasVoted !== hasVoted) return false;
+        if (wardList.length && !wardList.includes(v.family.wardNo)) return false;
+        const effectiveDate = String(v.visitedAt ?? v.createdAt).slice(0, 10);
+        if (filters.startDate && effectiveDate < filters.startDate) return false;
+        if (filters.endDate && effectiveDate > filters.endDate) return false;
+        if (filters.boothId !== undefined && v.family.boothId !== filters.boothId) return false;
+        if (filters.state && v.family.state !== filters.state) return false;
+        if (filters.city && v.family.city !== filters.city) return false;
         return true;
       });
 
@@ -804,6 +802,85 @@ function createInMemoryRepos() {
         pendingVoters,
         totalBooths: boothNames.size,
       };
+    },
+    async getDashboardStats({ partyCode } = {}) {
+      const code = normalizePartyCode(partyCode);
+      const matchedWards = wards.filter((w) => !code || w.partyCode === code);
+      const matchedVoters = voters.filter((v) => !code || v.partyCode === code);
+      const boothNames = new Set(
+        matchedVoters.map((v) => v.family.pollingBooth).filter(Boolean),
+      );
+      return {
+        partyCode: code || null,
+        totalVoters: matchedVoters.length,
+        totalWards: matchedWards.length,
+        totalBooths: boothNames.size,
+      };
+    },
+    async getDashboardWards({ partyCode, search, zone } = {}) {
+      const code = normalizePartyCode(partyCode);
+      const matchedWards = wards.filter((w) => !code || w.partyCode === code);
+      const zones = ['Zone A', 'Zone B', 'Zone C', 'Zone D'];
+      const partyIdxMap = new Map();
+
+      let mapped = matchedWards.map((w) => {
+        const idx = partyIdxMap.get(w.partyId) ?? 0;
+        partyIdxMap.set(w.partyId, idx + 1);
+        const wVoters = voters.filter((v) => v.wardId === w.id);
+        const totalElectors = wVoters.length;
+        const pendingBloAudit = wVoters.filter((v) => v.status === 'pending').length;
+        const boothSet = new Set(wVoters.map((v) => v.family.pollingBooth).filter(Boolean));
+        const boothsCount = boothSet.size || 1;
+        const execNames = fieldExecutives
+          .filter((fe) => fe.party_id === w.partyId && fe.is_active)
+          .map((fe) => fe.name);
+
+        return {
+          id: w.id,
+          wardNo: w.wardNo,
+          name: w.wardName,
+          zone: zones[Math.floor(idx / 8) % zones.length],
+          totalElectors,
+          pendingBloAudit,
+          boothsCount,
+          amfCompliantBooths: boothsCount,
+          slaCompliance:
+            totalElectors > 0
+              ? Number((((totalElectors - pendingBloAudit) / totalElectors) * 100).toFixed(1))
+              : 100,
+          eroOfficer: execNames.length > 0 ? execNames[idx % execNames.length] : w.partyName,
+        };
+      });
+
+      if (zone) {
+        const z = zone.trim().toLowerCase();
+        mapped = mapped.filter((w) => w.zone.toLowerCase() === z);
+      }
+      if (search) {
+        const q = search.trim().toLowerCase();
+        mapped = mapped.filter(
+          (w) =>
+            w.name.toLowerCase().includes(q) ||
+            w.wardNo.toLowerCase().includes(q) ||
+            w.eroOfficer.toLowerCase().includes(q),
+        );
+      }
+      return mapped;
+    },
+    async getDashboardVoterDistribution({ partyCode, wardNo, wardNos } = {}) {
+      const code = normalizePartyCode(partyCode);
+      const wardList = normalizeWardList(wardNos ?? wardNo);
+      const matched = voters.filter((v) => {
+        if (code && v.partyCode !== code) return false;
+        if (wardList.length && !wardList.includes(v.family.wardNo)) return false;
+        return true;
+      });
+      const rawMap = new Map();
+      for (const v of matched) {
+        const key = v.colorCode ?? 'pending';
+        rawMap.set(key, (rawMap.get(key) ?? 0) + 1);
+      }
+      return buildVoterDistributionSegments(rawMap);
     },
   };
 
@@ -834,7 +911,26 @@ describe('Party -> Wards -> Families & Voters API', () => {
   });
 
   it('supports Party -> Wards -> Voters read flow including 20 people in PTY-DL-01 Ward 24', async () => {
-    const partiesRes = await fetch(`${baseUrl}/api/parties`);
+    // Unauthenticated reads of party/ward/voter/family PII must return 401
+    assert.equal((await fetch(`${baseUrl}/api/parties`)).status, 401);
+    assert.equal((await fetch(`${baseUrl}/api/voters`)).status, 401);
+    assert.equal((await fetch(`${baseUrl}/api/families`)).status, 401);
+    assert.equal((await fetch(`${baseUrl}/api/wards`)).status, 401);
+
+    await fetch(`${baseUrl}/api/admin/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@voterapp.com', password: 'Password123!' }),
+    });
+    const loginRes = await fetch(`${baseUrl}/api/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@voterapp.com', password: 'Password123!' }),
+    });
+    const { token } = await loginRes.json();
+    const authHeaders = { Authorization: `Bearer ${token}` };
+
+    const partiesRes = await fetch(`${baseUrl}/api/parties`, { headers: authHeaders });
     assert.equal(partiesRes.status, 200);
     const parties = await partiesRes.json();
     assert.equal(parties.length, 3);
@@ -842,30 +938,27 @@ describe('Party -> Wards -> Families & Voters API', () => {
     assert.equal(delhiParty.wardCount, 2);
     assert.equal(delhiParty.voterCount, 24);
 
-    const partyDetailRes = await fetch(`${baseUrl}/api/parties/PTY-DL-01`);
+    const partyDetailRes = await fetch(`${baseUrl}/api/parties/PTY-DL-01`, { headers: authHeaders });
     assert.equal(partyDetailRes.status, 200);
     const partyDetail = await partyDetailRes.json();
     assert.equal(partyDetail.wards.length, 2);
 
-    const ward24Res = await fetch(`${baseUrl}/api/parties/PTY-DL-01/wards/24`);
+    const ward24Res = await fetch(`${baseUrl}/api/parties/PTY-DL-01/wards/24`, { headers: authHeaders });
     assert.equal(ward24Res.status, 200);
     const ward24 = await ward24Res.json();
     assert.equal(ward24.partyCode, 'PTY-DL-01');
     assert.equal(ward24.families.length, 5);
     assert.equal(ward24.voters.length, 20);
 
-    const ward24VotersRes = await fetch(`${baseUrl}/api/parties/PTY-DL-01/wards/Ward-24/voters`);
+    const ward24VotersRes = await fetch(`${baseUrl}/api/parties/PTY-DL-01/wards/Ward-24/voters`, {
+      headers: authHeaders,
+    });
     assert.equal(ward24VotersRes.status, 200);
     const ward24Voters = await ward24VotersRes.json();
     assert.equal(ward24Voters.length, 20);
   });
 
   it('allows admin to create party, add ward, and add voter with color status under ward', async () => {
-    await fetch(`${baseUrl}/api/admin/register`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'admin@voterapp.com', password: 'Password123!' }),
-    });
     const loginRes = await fetch(`${baseUrl}/api/admin/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1045,10 +1138,13 @@ describe('Party -> Wards -> Families & Voters API', () => {
     });
     const { token: dlAdminToken } = await dlAdminLogin.json();
 
-    // Register & signin Field Executive for PTY-MH-02
+    // Admin registers Field Executive for PTY-MH-02, then Field Executive signs in
     const feSignup = await fetch(`${baseUrl}/api/field-executives/signup`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${globalToken}`,
+      },
       body: JSON.stringify({
         name: 'Pune Executive',
         phone: '9822001122',
@@ -1058,7 +1154,16 @@ describe('Party -> Wards -> Families & Voters API', () => {
       }),
     });
     assert.equal(feSignup.status, 201);
-    const { token: mhExecToken } = await feSignup.json();
+    const feSignin = await fetch(`${baseUrl}/api/field-executives/signin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'pune.fe@voterapp.com',
+        password: 'Password123!',
+      }),
+    });
+    assert.equal(feSignin.status, 200);
+    const { token: mhExecToken } = await feSignin.json();
 
     // /api/parties/party-code returns partyCode from auth token for Admin and Field Executive
     const noTokenPartyCode = await fetch(`${baseUrl}/api/parties/party-code`);
@@ -1129,7 +1234,8 @@ describe('Party -> Wards -> Families & Voters API', () => {
     assert.ok(dlWards.data.every((w) => w.partyCode === 'PTY-DL-01'));
 
     // Pagination, search, ward, and status filters on GET /api/wards
-    const pagedRes = await fetch(`${baseUrl}/api/wards?page=2&limit=2`);
+    const globalHeaders = { Authorization: `Bearer ${globalToken}` };
+    const pagedRes = await fetch(`${baseUrl}/api/wards?page=2&limit=2`, { headers: globalHeaders });
     assert.equal(pagedRes.status, 200);
     const paged = await pagedRes.json();
     assert.equal(paged.pagination.page, 2);
@@ -1140,25 +1246,25 @@ describe('Party -> Wards -> Families & Voters API', () => {
     assert.equal(paged.pagination.hasPrevPage, true);
     assert.equal(paged.data.length, 2);
 
-    const searchWardRes = await fetch(`${baseUrl}/api/wards?search=Shastri`);
+    const searchWardRes = await fetch(`${baseUrl}/api/wards?search=Shastri`, { headers: globalHeaders });
     assert.equal(searchWardRes.status, 200);
     const searchedWards = await searchWardRes.json();
     assert.equal(searchedWards.data.length, 1);
     assert.equal(searchedWards.data[0].wardNo, '24');
 
-    const wardAliasRes = await fetch(`${baseUrl}/api/wards?ward=Ward-24`);
+    const wardAliasRes = await fetch(`${baseUrl}/api/wards?ward=Ward-24`, { headers: globalHeaders });
     assert.equal(wardAliasRes.status, 200);
     const wardAliasBody = await wardAliasRes.json();
     assert.equal(wardAliasBody.data.length, 1);
     assert.equal(wardAliasBody.data[0].wardNo, '24');
 
-    const statusWardRes = await fetch(`${baseUrl}/api/wards?status=loyal`);
+    const statusWardRes = await fetch(`${baseUrl}/api/wards?status=loyal`, { headers: globalHeaders });
     assert.equal(statusWardRes.status, 200);
     const statusWards = await statusWardRes.json();
     assert.ok(statusWards.data.length >= 3);
     assert.equal(statusWards.data.find((w) => w.wardNo === '24').voterCount, 5);
 
-    const badPageRes = await fetch(`${baseUrl}/api/wards?page=0`);
+    const badPageRes = await fetch(`${baseUrl}/api/wards?page=0`, { headers: globalHeaders });
     assert.equal(badPageRes.status, 400);
 
     // Ward stats (scoped by actor partyCode and filtered by ward/status)
@@ -1233,8 +1339,24 @@ describe('Party -> Wards -> Families & Voters API', () => {
     assert.equal(statusVoterBody.data.length, 1);
     assert.equal(statusVoterBody.data[0].colorCode, 'chocolate');
 
-    const badVoterPage = await fetch(`${baseUrl}/api/voters?limit=200`);
+    const badVoterPage = await fetch(`${baseUrl}/api/voters?limit=200`, { headers: globalHeaders });
     assert.equal(badVoterPage.status, 400);
+
+    // Party-scoped Delhi admin cannot create a new party (403)
+    const scopedCreatePartyRes = await fetch(`${baseUrl}/api/parties`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${dlAdminToken}`,
+      },
+      body: JSON.stringify({
+        partyCode: 'PTY-NEW-99',
+        name: 'Blocked Party',
+        city: 'Delhi',
+        state: 'Delhi',
+      }),
+    });
+    assert.equal(scopedCreatePartyRes.status, 403);
 
     // Cross-party requests are blocked with 403
     const crossPartyRes = await fetch(`${baseUrl}/api/parties/PTY-MH-02`, {
@@ -1366,6 +1488,42 @@ describe('Party -> Wards -> Families & Voters API', () => {
     );
     assert.equal(crossPartyReportStatsRes.status, 403);
 
+    // Multi-ward (wards=24,25) and date range filters on report APIs
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const multiWardStatsRes = await fetch(
+      `${baseUrl}/api/admin/reports/stats?wards=24,25&date=${todayStr}`,
+      { headers: { Authorization: `Bearer ${dlAdminToken}` } },
+    );
+    assert.equal(multiWardStatsRes.status, 200);
+    const multiWardStats = await multiWardStatsRes.json();
+    assert.equal(multiWardStats.totalVoters, 24);
+    assert.equal(multiWardStats.visitedVoters, 21);
+
+    const futureDateReportRes = await fetch(
+      `${baseUrl}/api/admin/reports/status-colors?wards=24&startDate=2099-01-01&endDate=2099-01-31`,
+      { headers: { Authorization: `Bearer ${dlAdminToken}` } },
+    );
+    assert.equal(futureDateReportRes.status, 200);
+    const futureDateReport = await futureDateReportRes.json();
+    assert.equal(futureDateReport.totalVoters, 0);
+
+    // Empty filter strings are ignored cleanly; invalid dates return 400
+    const emptyFilterStatsRes = await fetch(`${baseUrl}/api/admin/reports/stats?wards=&date=`, {
+      headers: { Authorization: `Bearer ${dlAdminToken}` },
+    });
+    assert.equal(emptyFilterStatsRes.status, 200);
+
+    const invalidDateRes = await fetch(`${baseUrl}/api/admin/reports/stats?date=2026-02-30`, {
+      headers: { Authorization: `Bearer ${dlAdminToken}` },
+    });
+    assert.equal(invalidDateRes.status, 400);
+
+    const reversedRangeRes = await fetch(
+      `${baseUrl}/api/admin/reports/status-colors?startDate=2026-12-10&endDate=2026-12-01`,
+      { headers: { Authorization: `Bearer ${dlAdminToken}` } },
+    );
+    assert.equal(reversedRangeRes.status, 400);
+
     // Admin routes for field executives list and detail with visit stats
     const unauthExecListRes = await fetch(`${baseUrl}/api/admin/field-executives`);
     assert.equal(unauthExecListRes.status, 401);
@@ -1375,10 +1533,30 @@ describe('Party -> Wards -> Families & Voters API', () => {
     });
     assert.equal(feExecListRes.status, 401);
 
-    // Register a Field Executive under PTY-DL-01 and mark 2 voters (1 green, 1 red)
+    // Party-scoped Delhi admin cannot register an executive for another party (403)
+    const crossFeSignupRes = await fetch(`${baseUrl}/api/field-executives/signup`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${dlAdminToken}`,
+      },
+      body: JSON.stringify({
+        name: 'Cross Party Exec',
+        phone: '9811002299',
+        email: 'cross.fe@voterapp.com',
+        password: 'Password123!',
+        partyCode: 'PTY-MH-02',
+      }),
+    });
+    assert.equal(crossFeSignupRes.status, 403);
+
+    // Delhi admin registers a Field Executive under PTY-DL-01, then executive signs in
     const dlFeSignupRes = await fetch(`${baseUrl}/api/field-executives/signup`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${dlAdminToken}`,
+      },
       body: JSON.stringify({
         name: 'Delhi Field Exec',
         phone: '9811002233',
@@ -1388,7 +1566,18 @@ describe('Party -> Wards -> Families & Voters API', () => {
       }),
     });
     assert.equal(dlFeSignupRes.status, 201);
-    const { token: dlExecToken, fieldExecutive: dlExec } = await dlFeSignupRes.json();
+    const { fieldExecutive: dlExec } = await dlFeSignupRes.json();
+
+    const dlFeSigninRes = await fetch(`${baseUrl}/api/field-executives/signin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'delhi.fe@voterapp.com',
+        password: 'Password123!',
+      }),
+    });
+    assert.equal(dlFeSigninRes.status, 200);
+    const { token: dlExecToken } = await dlFeSigninRes.json();
 
     const dlVote1 = await fetch(`${baseUrl}/api/voters/${dlMeData.voters[0].id}/status`, {
       method: 'PATCH',
@@ -1399,8 +1588,13 @@ describe('Party -> Wards -> Families & Voters API', () => {
       body: JSON.stringify({ colorCode: 'green' }),
     });
     assert.equal(dlVote1.status, 200);
+    const dlVote1Body = await dlVote1.json();
+    assert.equal(dlVote1Body.family.members.length, 4);
+    assert.ok(dlVote1Body.family.members.every((m) => m.colorCode === 'green'));
 
-    const dlVote2 = await fetch(`${baseUrl}/api/voters/${dlMeData.voters[1].id}/status`, {
+    // Update a voter in the second Delhi family (FAM-W24-002 has 4 members) to red
+    const dlFam2Voter = dlMeData.voters.find((v) => v.family.familyCode === 'FAM-W24-002');
+    const dlVote2 = await fetch(`${baseUrl}/api/voters/${dlFam2Voter.id}/status`, {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
@@ -1409,8 +1603,11 @@ describe('Party -> Wards -> Families & Voters API', () => {
       body: JSON.stringify({ colorCode: 'red' }),
     });
     assert.equal(dlVote2.status, 200);
+    const dlVote2Body = await dlVote2.json();
+    assert.equal(dlVote2Body.family.members.length, 4);
+    assert.ok(dlVote2Body.family.members.every((m) => m.colorCode === 'red'));
 
-    // Delhi Admin gets only PTY-DL-01 field executives with visit counts
+    // Delhi Admin gets only PTY-DL-01 field executives with visit counts (4 green + 4 red = 8)
     const dlExecListRes = await fetch(`${baseUrl}/api/admin/field-executives?search=Delhi`, {
       headers: { Authorization: `Bearer ${dlAdminToken}` },
     });
@@ -1421,8 +1618,8 @@ describe('Party -> Wards -> Families & Voters API', () => {
     assert.equal(dlExecList.data[0].id, dlExec.id);
     assert.equal(dlExecList.data[0].partyCode, 'PTY-DL-01');
     assert.equal(dlExecList.data[0].status, 'active');
-    assert.equal(dlExecList.data[0].visitedVotersCount, 2);
-    assert.equal(dlExecList.data[0].supportiveVotersCount, 1);
+    assert.equal(dlExecList.data[0].visitedVotersCount, 8);
+    assert.equal(dlExecList.data[0].supportiveVotersCount, 4);
 
     const crossPartyExecListRes = await fetch(
       `${baseUrl}/api/admin/field-executives?partyCode=PTY-MH-02`,
@@ -1430,7 +1627,7 @@ describe('Party -> Wards -> Families & Voters API', () => {
     );
     assert.equal(crossPartyExecListRes.status, 403);
 
-    // Global Admin can list all executives and inspect Pune executive (1 orange visit)
+    // Global Admin can list all executives and inspect Pune executive (FAM-W12-001 = 4 orange visits)
     const globalExecListRes = await fetch(`${baseUrl}/api/admin/field-executives`, {
       headers: { Authorization: `Bearer ${globalToken}` },
     });
@@ -1439,7 +1636,7 @@ describe('Party -> Wards -> Families & Voters API', () => {
     assert.equal(globalExecList.data.length, 2);
     const mhExecItem = globalExecList.data.find((e) => e.partyCode === 'PTY-MH-02');
     assert.ok(mhExecItem);
-    assert.equal(mhExecItem.visitedVotersCount, 1);
+    assert.equal(mhExecItem.visitedVotersCount, 4);
 
     // Delhi Admin gets full details & visit status breakdown for Delhi executive
     const dlExecDetailRes = await fetch(`${baseUrl}/api/admin/field-executives/${dlExec.id}`, {
@@ -1449,12 +1646,12 @@ describe('Party -> Wards -> Families & Voters API', () => {
     const dlExecDetail = await dlExecDetailRes.json();
     assert.equal(dlExecDetail.id, dlExec.id);
     assert.equal(dlExecDetail.status, 'active');
-    assert.equal(dlExecDetail.visitedVotersCount, 2);
-    assert.equal(dlExecDetail.visitStats.totalVisited, 2);
+    assert.equal(dlExecDetail.visitedVotersCount, 8);
+    assert.equal(dlExecDetail.visitStats.totalVisited, 8);
     assert.equal(dlExecDetail.visitStats.partyTotalVoters, 24);
-    assert.equal(dlExecDetail.visitStats.counts.green, 1);
-    assert.equal(dlExecDetail.visitStats.counts.red, 1);
-    assert.equal(dlExecDetail.visitedVoters.length, 2);
+    assert.equal(dlExecDetail.visitStats.counts.green, 4);
+    assert.equal(dlExecDetail.visitStats.counts.red, 4);
+    assert.equal(dlExecDetail.visitedVoters.length, 8);
 
     // Delhi Admin is forbidden from viewing PTY-MH-02 executive by ID
     const crossPartyExecDetailRes = await fetch(
@@ -1467,10 +1664,73 @@ describe('Party -> Wards -> Families & Voters API', () => {
       headers: { Authorization: `Bearer ${dlAdminToken}` },
     });
     assert.equal(missingExecDetailRes.status, 404);
+
+    // Admin dashboard routes: stats, wards (WARD_DEFINITIONS format), and voter-distribution
+    const unauthDashStats = await fetch(`${baseUrl}/api/admin/dashboard/stats`);
+    assert.equal(unauthDashStats.status, 401);
+
+    const dashStatsRes = await fetch(`${baseUrl}/api/admin/dashboard/stats`, {
+      headers: { Authorization: `Bearer ${dlAdminToken}` },
+    });
+    assert.equal(dashStatsRes.status, 200);
+    const dashStats = await dashStatsRes.json();
+    assert.equal(dashStats.partyCode, 'PTY-DL-01');
+    assert.equal(dashStats.totalVoters, 24);
+    assert.equal(dashStats.totalWards, 2);
+    assert.ok(dashStats.totalBooths >= 2);
+
+    const dashWardsRes = await fetch(`${baseUrl}/api/admin/dashboard/wards`, {
+      headers: { Authorization: `Bearer ${dlAdminToken}` },
+    });
+    assert.equal(dashWardsRes.status, 200);
+    const dashWards = await dashWardsRes.json();
+    assert.equal(dashWards.length, 2);
+    assert.equal(typeof dashWards[0].id, 'number');
+    assert.equal(dashWards[0].name, 'Shastri Nagar - Ward 24');
+    assert.equal(dashWards[0].zone, 'Zone A');
+    assert.equal(dashWards[0].totalElectors, 20);
+    assert.equal(typeof dashWards[0].pendingBloAudit, 'number');
+    assert.equal(typeof dashWards[0].boothsCount, 'number');
+    assert.equal(typeof dashWards[0].amfCompliantBooths, 'number');
+    assert.equal(typeof dashWards[0].slaCompliance, 'number');
+    assert.equal(typeof dashWards[0].eroOfficer, 'string');
+
+    const dashDistRes = await fetch(`${baseUrl}/api/admin/dashboard/voter-distribution`, {
+      headers: { Authorization: `Bearer ${dlAdminToken}` },
+    });
+    assert.equal(dashDistRes.status, 200);
+    const dashDist = await dashDistRes.json();
+    assert.deepEqual(
+      dashDist.map((s) => s.id),
+      ['loyal', 'opposition', 'neutral', 'others'],
+    );
+    assert.equal(
+      dashDist.reduce((sum, s) => sum + s.percentage, 0),
+      100,
+    );
+    assert.equal(dashDist[0].color, '#16A34A');
+    assert.equal(dashDist[1].color, '#E63928');
+    assert.equal(dashDist[2].color, '#F5C018');
+    assert.equal(dashDist[3].color, '#ECEEF5');
+
+    const crossDashRes = await fetch(`${baseUrl}/api/admin/dashboard/stats?partyCode=PTY-MH-02`, {
+      headers: { Authorization: `Bearer ${dlAdminToken}` },
+    });
+    assert.equal(crossDashRes.status, 403);
   });
 
   it('lists families and documents Party -> Ward -> Voter paths in OpenAPI spec', async () => {
-    const famRes = await fetch(`${baseUrl}/api/families?partyCode=PTY-DL-01`);
+    const loginRes = await fetch(`${baseUrl}/api/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@voterapp.com', password: 'Password123!' }),
+    });
+    const { token } = await loginRes.json();
+    const authHeaders = { Authorization: `Bearer ${token}` };
+
+    const famRes = await fetch(`${baseUrl}/api/families?partyCode=PTY-DL-01`, {
+      headers: authHeaders,
+    });
     assert.equal(famRes.status, 200);
     const delhiFamilies = await famRes.json();
     assert.equal(delhiFamilies.length, 6);
@@ -1478,10 +1738,21 @@ describe('Party -> Wards -> Families & Voters API', () => {
     const specRes = await fetch(`${baseUrl}/api-docs.json`);
     assert.equal(specRes.status, 200);
     const spec = await specRes.json();
+    assert.ok(spec.paths['/api/admin/dashboard/stats']);
+    assert.ok(spec.paths['/api/admin/dashboard/wards']);
+    assert.ok(spec.paths['/api/admin/dashboard/voter-distribution']);
     assert.ok(spec.paths['/api/admin/field-executives']);
     assert.ok(spec.paths['/api/admin/field-executives/{id}']);
     assert.ok(spec.paths['/api/admin/reports/stats']);
     assert.ok(spec.paths['/api/admin/reports/status-colors']);
+    assert.deepEqual(
+      spec.paths['/api/admin/reports/stats'].get.parameters.map((p) => p.name),
+      ['wards', 'date', 'startDate', 'endDate'],
+    );
+    assert.deepEqual(
+      spec.paths['/api/admin/reports/status-colors'].get.parameters.map((p) => p.name),
+      ['wards', 'date', 'startDate', 'endDate'],
+    );
     assert.ok(spec.paths['/api/parties']);
     assert.ok(spec.paths['/api/parties/me']);
     assert.ok(spec.paths['/api/parties/party-code']);
@@ -1495,5 +1766,13 @@ describe('Party -> Wards -> Families & Voters API', () => {
     assert.ok(spec.paths['/api/voters']);
     assert.ok(spec.paths['/api/voters/status-colors']);
     assert.ok(spec.paths['/api/voters/{id}/status']);
+    const votersCheckRes = await fetch(`${baseUrl}/api/voters?partyCode=PTY-DL-01&limit=1`, {
+      headers: authHeaders,
+    });
+    assert.equal(votersCheckRes.status, 200);
+    const votersCheck = await votersCheckRes.json();
+    assert.equal('hasVoted' in votersCheck.data[0], false);
+
+    assert.equal(spec.paths['/api/voters/{id}/vote-status'], undefined);
   });
 });

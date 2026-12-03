@@ -3,7 +3,7 @@ import { boothRepository } from '../repositories/booth.repository.js';
 import { adminRepository } from '../repositories/admin.repository.js';
 import { fieldExecutiveRepository } from '../repositories/fieldExecutive.repository.js';
 import { normalizePartyCode } from '../repositories/voter.repository.js';
-import { createAuthenticateAdmin, createOptionalAuthenticateActor } from '../middleware/auth.js';
+import { createAuthenticateActor, createAuthenticateAdmin } from '../middleware/auth.js';
 import {
   ensureResourceMatchesActorParty,
   parseOptionalBoolean,
@@ -19,7 +19,7 @@ export function createBoothsRouter(
 ) {
   const router = Router();
   const authenticateAdmin = createAuthenticateAdmin(adminRepo);
-  const optionalAuthenticateActor = createOptionalAuthenticateActor(adminRepo, fieldExecRepo);
+  const authenticateActor = createAuthenticateActor(adminRepo, fieldExecRepo);
 
   /**
    * @openapi
@@ -28,7 +28,6 @@ export function createBoothsRouter(
    *     summary: List polling booths with search, ward filter, and pagination
    *     tags: [Booths]
    *     security:
-   *       - {}
    *       - BearerAuth: []
    *     parameters:
    *       - in: query
@@ -83,7 +82,7 @@ export function createBoothsRouter(
    *       403:
    *         description: Forbidden for another party
    */
-  router.get('/', optionalAuthenticateActor, async (req, res) => {
+  router.get('/', authenticateActor, async (req, res) => {
     const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
     if (partyCode === null) return undefined;
 
@@ -123,7 +122,6 @@ export function createBoothsRouter(
    *     summary: Get a polling booth by ID
    *     tags: [Booths]
    *     security:
-   *       - {}
    *       - BearerAuth: []
    *     parameters:
    *       - in: path
@@ -145,7 +143,7 @@ export function createBoothsRouter(
    *       404:
    *         description: Booth not found
    */
-  router.get('/:id', optionalAuthenticateActor, async (req, res) => {
+  router.get('/:id', authenticateActor, async (req, res) => {
     const boothId = parsePositiveInt(req.params.id);
     if (!boothId) {
       return res.status(400).json({ error: 'Valid numeric booth ID is required' });

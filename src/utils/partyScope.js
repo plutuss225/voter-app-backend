@@ -92,3 +92,10 @@ export function parseColorAndStatusFilters(req, res) {
 
   return { colorCode, status };
 }
+
+/**
+ * Escapes MySQL LIKE wildcard characters (%, _, \) in user-supplied search strings.
+ */
+export function escapeLikePattern(value) {
+  return String(value).replace(/[\\%_]/g, '\\$&');
+}

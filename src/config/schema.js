@@ -26,6 +26,19 @@ async function ensureIndexExists(tableName, indexName, indexSql) {
   }
 }
 
+async function dropColumnIfExists(tableName, columnName) {
+  const [rows] = await pool.query(
+    `SELECT COLUMN_NAME
+     FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?`,
+    [tableName, columnName]
+  );
+
+  if (rows.length > 0) {
+    await pool.query(`ALTER TABLE ${tableName} DROP COLUMN ${columnName}`);
+  }
+}
+
 /**
  * Ensures required application tables and columns exist in the database.
  */
@@ -54,6 +67,7 @@ export async function initDatabaseSchema() {
       password_hash VARCHAR(255) NOT NULL,
       role VARCHAR(50) NOT NULL DEFAULT 'admin',
       is_active TINYINT(1) NOT NULL DEFAULT 1,
+      token_version INT UNSIGNED NOT NULL DEFAULT 1,
       last_login_at DATETIME NULL,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -65,6 +79,7 @@ export async function initDatabaseSchema() {
   `);
 
   await ensureColumnExists('admins', 'party_id', 'INT UNSIGNED NULL AFTER id');
+  await ensureColumnExists('admins', 'token_version', 'INT UNSIGNED NOT NULL DEFAULT 1 AFTER is_active');
   await ensureIndexExists('admins', 'idx_admins_party_id', 'INDEX idx_admins_party_id (party_id)');
 
   await pool.query(`
@@ -164,6 +179,7 @@ export async function initDatabaseSchema() {
       email VARCHAR(255) NOT NULL UNIQUE,
       password_hash VARCHAR(255) NOT NULL,
       is_active TINYINT(1) NOT NULL DEFAULT 1,
+      token_version INT UNSIGNED NOT NULL DEFAULT 1,
       last_login_at DATETIME NULL,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -173,6 +189,12 @@ export async function initDatabaseSchema() {
         ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+
+  await ensureColumnExists(
+    'field_executives',
+    'token_version',
+    'INT UNSIGNED NOT NULL DEFAULT 1 AFTER is_active'
+  );
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS voters (
@@ -193,8 +215,9 @@ export async function initDatabaseSchema() {
       serial_number INT UNSIGNED NOT NULL,
       color_code VARCHAR(30) NULL DEFAULT NULL,
       status VARCHAR(50) NOT NULL DEFAULT 'pending',
-      has_voted TINYINT(1) NOT NULL DEFAULT 0,
       is_visited TINYINT(1) NOT NULL DEFAULT 0,
+      is_vip TINYINT(1) NOT NULL DEFAULT 0,
+      voter_condition VARCHAR(20) NULL DEFAULT NULL,
       visited_by_executive_id INT UNSIGNED NULL,
       visited_at DATETIME NULL,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -204,6 +227,7 @@ export async function initDatabaseSchema() {
       INDEX idx_voters_family_id (family_id),
       INDEX idx_voters_full_name (full_name),
       INDEX idx_voters_color_code (color_code),
+      INDEX idx_voters_is_vip (is_vip),
       INDEX idx_voters_visited_by_executive_id (visited_by_executive_id),
       CONSTRAINT fk_voters_party
         FOREIGN KEY (party_id) REFERENCES parties(id)
@@ -235,8 +259,19 @@ export async function initDatabaseSchema() {
   await ensureColumnExists(
     'voters',
     'is_visited',
-    'TINYINT(1) NOT NULL DEFAULT 0 AFTER has_voted'
+    'TINYINT(1) NOT NULL DEFAULT 0 AFTER status'
   );
+  await ensureColumnExists(
+    'voters',
+    'is_vip',
+    'TINYINT(1) NOT NULL DEFAULT 0 AFTER is_visited'
+  );
+  await ensureColumnExists(
+    'voters',
+    'voter_condition',
+    'VARCHAR(20) NULL DEFAULT NULL AFTER is_vip'
+  );
+  await dropColumnIfExists('voters', 'has_voted');
   await ensureColumnExists(
     'voters',
     'visited_by_executive_id',
@@ -250,6 +285,7 @@ export async function initDatabaseSchema() {
   await pool.query('ALTER TABLE voters MODIFY COLUMN color_code VARCHAR(30) NULL DEFAULT NULL');
   await pool.query("ALTER TABLE voters MODIFY COLUMN status VARCHAR(50) NOT NULL DEFAULT 'pending'");
   await ensureIndexExists('voters', 'idx_voters_party_id', 'INDEX idx_voters_party_id (party_id)');
+  await ensureIndexExists('voters', 'idx_voters_is_vip', 'INDEX idx_voters_is_vip (is_vip)');
   await ensureIndexExists('voters', 'idx_voters_ward_id', 'INDEX idx_voters_ward_id (ward_id)');
   await ensureIndexExists('voters', 'idx_voters_color_code', 'INDEX idx_voters_color_code (color_code)');
   await ensureIndexExists(

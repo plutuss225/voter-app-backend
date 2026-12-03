@@ -17,7 +17,7 @@ function decodeBearerToken(req, res, allowedTypes) {
 
   let payload;
   try {
-    payload = jwt.verify(token, env.jwt.secret);
+    payload = jwt.verify(token, env.jwt.secret, { algorithms: ['HS256'] });
   } catch {
     res.status(401).json({ error: 'Invalid or expired token' });
     return null;
@@ -42,6 +42,11 @@ async function resolveActor(payload, { adminRepo, fieldExecRepo }, res) {
       res.status(403).json({ error: 'Admin account is disabled' });
       return null;
     }
+    const currentVersion = Number(admin.token_version ?? 1);
+    if (!Number.isInteger(payload.tokenVersion) || payload.tokenVersion !== currentVersion) {
+      res.status(401).json({ error: 'Session has been revoked or expired; please log in again' });
+      return null;
+    }
     const publicAdmin = toPublicAdmin(admin);
     return {
       type: 'admin',
@@ -58,6 +63,11 @@ async function resolveActor(payload, { adminRepo, fieldExecRepo }, res) {
   }
   if (!executive.is_active) {
     res.status(403).json({ error: 'Field executive account is disabled' });
+    return null;
+  }
+  const currentVersion = Number(executive.token_version ?? 1);
+  if (!Number.isInteger(payload.tokenVersion) || payload.tokenVersion !== currentVersion) {
+    res.status(401).json({ error: 'Session has been revoked or expired; please log in again' });
     return null;
   }
   const publicExec = toPublicFieldExecutive(executive);

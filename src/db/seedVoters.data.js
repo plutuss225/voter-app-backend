@@ -36,7 +36,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '241',
                 serialNumber: 1,
                 colorCode: 'green',
-                hasVoted: true,
               },
               {
                 epicNumber: 'DLX2400102',
@@ -51,7 +50,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '241',
                 serialNumber: 2,
                 colorCode: 'green',
-                hasVoted: true,
               },
               {
                 epicNumber: 'DLX2400103',
@@ -66,7 +64,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '241',
                 serialNumber: 3,
                 colorCode: 'yellow',
-                hasVoted: false,
               },
               {
                 epicNumber: 'DLX2400104',
@@ -81,7 +78,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '241',
                 serialNumber: 4,
                 colorCode: 'pink',
-                hasVoted: false,
               },
             ],
           },
@@ -105,7 +101,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '241',
                 serialNumber: 5,
                 colorCode: 'red',
-                hasVoted: true,
               },
               {
                 epicNumber: 'DLX2400202',
@@ -120,7 +115,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '241',
                 serialNumber: 6,
                 colorCode: 'yellow',
-                hasVoted: false,
               },
               {
                 epicNumber: 'DLX2400203',
@@ -135,7 +129,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '241',
                 serialNumber: 7,
                 colorCode: 'blue',
-                hasVoted: true,
               },
               {
                 epicNumber: 'DLX2400204',
@@ -150,7 +143,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '241',
                 serialNumber: 8,
                 colorCode: 'white',
-                hasVoted: false,
               },
             ],
           },
@@ -174,7 +166,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '242',
                 serialNumber: 9,
                 colorCode: 'green',
-                hasVoted: true,
               },
               {
                 epicNumber: 'DLX2400302',
@@ -189,7 +180,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '242',
                 serialNumber: 10,
                 colorCode: 'orange',
-                hasVoted: true,
               },
               {
                 epicNumber: 'DLX2400303',
@@ -204,7 +194,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '242',
                 serialNumber: 11,
                 colorCode: 'chocolate',
-                hasVoted: true,
               },
               {
                 epicNumber: 'DLX2400304',
@@ -218,7 +207,6 @@ export const DUMMY_PARTIES = [
                 mobile: '+919811240304',
                 partNumber: '242',
                 serialNumber: 12,
-                hasVoted: false,
               },
             ],
           },
@@ -242,7 +230,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '242',
                 serialNumber: 13,
                 colorCode: 'green',
-                hasVoted: true,
               },
               {
                 epicNumber: 'DLX2400402',
@@ -257,7 +244,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '242',
                 serialNumber: 14,
                 colorCode: 'green',
-                hasVoted: true,
               },
               {
                 epicNumber: 'DLX2400403',
@@ -272,7 +258,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '242',
                 serialNumber: 15,
                 colorCode: 'violet',
-                hasVoted: true,
               },
               {
                 epicNumber: 'DLX2400404',
@@ -287,7 +272,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '242',
                 serialNumber: 16,
                 colorCode: 'pink',
-                hasVoted: false,
               },
             ],
           },
@@ -311,7 +295,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '243',
                 serialNumber: 17,
                 colorCode: 'red',
-                hasVoted: false,
               },
               {
                 epicNumber: 'DLX2400502',
@@ -326,7 +309,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '243',
                 serialNumber: 18,
                 colorCode: 'yellow',
-                hasVoted: true,
               },
               {
                 epicNumber: 'DLX2400503',
@@ -341,7 +323,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '243',
                 serialNumber: 19,
                 colorCode: 'orange',
-                hasVoted: true,
               },
               {
                 epicNumber: 'DLX2400504',
@@ -355,7 +336,6 @@ export const DUMMY_PARTIES = [
                 mobile: '+919811240504',
                 partNumber: '243',
                 serialNumber: 20,
-                hasVoted: false,
               },
             ],
           },
@@ -390,7 +370,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '251',
                 serialNumber: 1,
                 colorCode: 'green',
-                hasVoted: true,
               },
               {
                 epicNumber: 'DLX2500102',
@@ -405,7 +384,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '251',
                 serialNumber: 2,
                 colorCode: 'green',
-                hasVoted: true,
               },
               {
                 epicNumber: 'DLX2500103',
@@ -420,7 +398,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '251',
                 serialNumber: 3,
                 colorCode: 'yellow',
-                hasVoted: false,
               },
               {
                 epicNumber: 'DLX2500104',
@@ -434,7 +411,6 @@ export const DUMMY_PARTIES = [
                 mobile: '+919811250104',
                 partNumber: '251',
                 serialNumber: 4,
-                hasVoted: false,
               },
             ],
           },
@@ -479,7 +455,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '121',
                 serialNumber: 1,
                 colorCode: 'green',
-                hasVoted: true,
               },
               {
                 epicNumber: 'MHB1200102',
@@ -494,7 +469,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '121',
                 serialNumber: 2,
                 colorCode: 'green',
-                hasVoted: true,
               },
               {
                 epicNumber: 'MHB1200103',
@@ -509,7 +483,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '121',
                 serialNumber: 3,
                 colorCode: 'chocolate',
-                hasVoted: false,
               },
               {
                 epicNumber: 'MHB1200104',
@@ -524,7 +497,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '121',
                 serialNumber: 4,
                 colorCode: 'violet',
-                hasVoted: true,
               },
             ],
           },
@@ -549,7 +521,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '121',
                 serialNumber: 5,
                 colorCode: 'red',
-                hasVoted: false,
               },
               {
                 epicNumber: 'MHB1200202',
@@ -564,7 +535,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '121',
                 serialNumber: 6,
                 colorCode: 'yellow',
-                hasVoted: true,
               },
               {
                 epicNumber: 'MHB1200203',
@@ -579,7 +549,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '121',
                 serialNumber: 7,
                 colorCode: 'blue',
-                hasVoted: false,
               },
               {
                 epicNumber: 'MHB1200204',
@@ -593,7 +562,6 @@ export const DUMMY_PARTIES = [
                 mobile: '+919822120204',
                 partNumber: '121',
                 serialNumber: 8,
-                hasVoted: false,
               },
             ],
           },
@@ -638,7 +606,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '181',
                 serialNumber: 1,
                 colorCode: 'green',
-                hasVoted: true,
               },
               {
                 epicNumber: 'GJR1800102',
@@ -653,7 +620,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '181',
                 serialNumber: 2,
                 colorCode: 'orange',
-                hasVoted: true,
               },
               {
                 epicNumber: 'GJR1800103',
@@ -668,7 +634,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '181',
                 serialNumber: 3,
                 colorCode: 'yellow',
-                hasVoted: false,
               },
               {
                 epicNumber: 'GJR1800104',
@@ -683,7 +648,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '181',
                 serialNumber: 4,
                 colorCode: 'pink',
-                hasVoted: true,
               },
             ],
           },
@@ -707,7 +671,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '181',
                 serialNumber: 5,
                 colorCode: 'red',
-                hasVoted: true,
               },
               {
                 epicNumber: 'GJR1800202',
@@ -721,7 +684,6 @@ export const DUMMY_PARTIES = [
                 mobile: '+919825180202',
                 partNumber: '181',
                 serialNumber: 6,
-                hasVoted: false,
               },
               {
                 epicNumber: 'GJR1800203',
@@ -736,7 +698,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '181',
                 serialNumber: 7,
                 colorCode: 'chocolate',
-                hasVoted: true,
               },
               {
                 epicNumber: 'GJR1800204',
@@ -751,7 +712,6 @@ export const DUMMY_PARTIES = [
                 partNumber: '181',
                 serialNumber: 8,
                 colorCode: 'violet',
-                hasVoted: false,
               },
             ],
           },

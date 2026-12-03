@@ -323,7 +323,28 @@ describe('Booths Admin CRUD & Search/Ward/Pagination API', () => {
   });
 
   it('lists booths with search, ward filter, pagination, and party scoping', async () => {
-    const pagedRes = await fetch(`${baseUrl}/api/booths?page=2&limit=2`);
+    const unauthRes = await fetch(`${baseUrl}/api/booths`);
+    assert.equal(unauthRes.status, 401);
+
+    // Bootstrap global admin to query across parties
+    await fetch(`${baseUrl}/api/admin/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Global Admin',
+        email: 'global.admin@voterapp.com',
+        password: 'Password123!',
+      }),
+    });
+    const globalLoginRes = await fetch(`${baseUrl}/api/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'global.admin@voterapp.com', password: 'Password123!' }),
+    });
+    const { token: globalToken } = await globalLoginRes.json();
+    const authHeaders = { Authorization: `Bearer ${globalToken}` };
+
+    const pagedRes = await fetch(`${baseUrl}/api/booths?page=2&limit=2`, { headers: authHeaders });
     assert.equal(pagedRes.status, 200);
     const paged = await pagedRes.json();
     assert.equal(paged.pagination.page, 2);
@@ -332,27 +353,39 @@ describe('Booths Admin CRUD & Search/Ward/Pagination API', () => {
     assert.equal(paged.pagination.totalPages, 3);
     assert.equal(paged.data.length, 2);
 
-    const wardRes = await fetch(`${baseUrl}/api/booths?ward=Ward-24`);
+    const wardRes = await fetch(`${baseUrl}/api/booths?ward=Ward-24`, { headers: authHeaders });
     assert.equal(wardRes.status, 200);
     const wardBody = await wardRes.json();
     assert.equal(wardBody.pagination.total, 3);
     assert.ok(wardBody.data.every((b) => b.wardNo === '24'));
 
-    const searchRes = await fetch(`${baseUrl}/api/booths?search=Community%20Bhawan`);
+    const searchRes = await fetch(`${baseUrl}/api/booths?search=Community%20Bhawan`, {
+      headers: authHeaders,
+    });
     assert.equal(searchRes.status, 200);
     const searchBody = await searchRes.json();
     assert.equal(searchBody.data.length, 1);
     assert.equal(searchBody.data[0].boothCode, 'BTH-DL-01-W24-3');
 
-    const badPageRes = await fetch(`${baseUrl}/api/booths?page=0`);
+    const badPageRes = await fetch(`${baseUrl}/api/booths?page=0`, { headers: authHeaders });
     assert.equal(badPageRes.status, 400);
   });
 
   it('allows admin CRUD on booths while blocking non-admins and cross-party access', async () => {
+    const globalLoginRes = await fetch(`${baseUrl}/api/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'global.admin@voterapp.com', password: 'Password123!' }),
+    });
+    const { token: globalToken } = await globalLoginRes.json();
+
     // Register & login Delhi Admin (PTY-DL-01)
     await fetch(`${baseUrl}/api/admin/register`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${globalToken}`,
+      },
       body: JSON.stringify({
         name: 'Delhi Admin',
         email: 'dl.admin@voterapp.com',
@@ -367,10 +400,13 @@ describe('Booths Admin CRUD & Search/Ward/Pagination API', () => {
     });
     const { token: dlAdminToken } = await loginRes.json();
 
-    // Signup Field Executive (cannot create/delete booths)
+    // Admin creates Field Executive, then Field Executive signs in (cannot create/delete booths)
     const feSignup = await fetch(`${baseUrl}/api/field-executives/signup`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${dlAdminToken}`,
+      },
       body: JSON.stringify({
         name: 'Field Exec',
         phone: '9811998877',
@@ -379,7 +415,13 @@ describe('Booths Admin CRUD & Search/Ward/Pagination API', () => {
         partyCode: 'PTY-DL-01',
       }),
     });
-    const { token: feToken } = await feSignup.json();
+    assert.equal(feSignup.status, 201);
+    const feSignin = await fetch(`${baseUrl}/api/field-executives/signin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'fe@voterapp.com', password: 'Password123!' }),
+    });
+    const { token: feToken } = await feSignin.json();
 
     const feCreateRes = await fetch(`${baseUrl}/api/booths`, {
       method: 'POST',

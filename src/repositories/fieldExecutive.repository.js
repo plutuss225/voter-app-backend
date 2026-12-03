@@ -1,5 +1,6 @@
 import { pool } from '../config/db.js';
 import { buildStatusColorCounts } from '../constants/voterStatus.js';
+import { escapeLikePattern } from '../utils/partyScope.js';
 import {
   buildPaginationMeta,
   normalizePartyCode,
@@ -68,7 +69,7 @@ export const fieldExecutiveRepository = {
       params.push(isActive ? 1 : 0);
     }
     if (search) {
-      const term = `%${search}%`;
+      const term = `%${escapeLikePattern(search)}%`;
       conditions.push('(fe.name LIKE ? OR fe.email LIKE ? OR fe.phone LIKE ? OR p.party_code LIKE ?)');
       params.push(term, term, term, term);
     }
@@ -117,8 +118,7 @@ export const fieldExecutiveRepository = {
       pool.query(
         `SELECT
            COALESCE(v.color_code, 'pending') AS color_key,
-           COUNT(v.id) AS count,
-           COALESCE(SUM(CASE WHEN v.has_voted = 1 THEN 1 ELSE 0 END), 0) AS voted_count
+           COUNT(v.id) AS count
          FROM voters v
          WHERE v.visited_by_executive_id = ? AND v.is_visited = 1
          GROUP BY COALESCE(v.color_code, 'pending')`,
@@ -138,12 +138,10 @@ export const fieldExecutiveRepository = {
 
     const partyTotalVoters = Number(partyTotalRows[0]?.total ?? 0);
     let totalVisited = 0;
-    let votedCount = 0;
     const rawMap = new Map();
     for (const row of colorRows) {
       const count = Number(row.count ?? 0);
       totalVisited += count;
-      votedCount += Number(row.voted_count ?? 0);
       rawMap.set(row.color_key, count);
     }
 
@@ -158,7 +156,6 @@ export const fieldExecutiveRepository = {
         partyTotalVoters,
         visitPercentage:
           partyTotalVoters > 0 ? Number(((totalVisited / partyTotalVoters) * 100).toFixed(2)) : 0,
-        votedCount,
         counts,
         statusColors,
       },
@@ -178,5 +175,9 @@ export const fieldExecutiveRepository = {
 
   async updateLastLogin(id) {
     await pool.query('UPDATE field_executives SET last_login_at = NOW() WHERE id = ?', [id]);
+  },
+
+  async revokeTokens(id) {
+    await pool.query('UPDATE field_executives SET token_version = token_version + 1 WHERE id = ?', [id]);
   },
 };

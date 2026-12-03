@@ -2,20 +2,13 @@ import { Router } from 'express';
 import { normalizeWardNo, voterRepository } from '../repositories/voter.repository.js';
 import { adminRepository } from '../repositories/admin.repository.js';
 import { fieldExecutiveRepository } from '../repositories/fieldExecutive.repository.js';
-import { createAuthenticateActor, createOptionalAuthenticateActor } from '../middleware/auth.js';
+import { createAuthenticateActor } from '../middleware/auth.js';
 import { VOTER_STATUS_COLORS, resolveVoterColorStatus } from '../constants/voterStatus.js';
 import { ensureResourceMatchesActorParty, resolveScopedPartyCode } from '../utils/partyScope.js';
 
 function parsePositiveInt(value) {
   const num = Number.parseInt(value, 10);
   return Number.isInteger(num) && num > 0 && String(num) === String(value).trim() ? num : null;
-}
-
-function parseOptionalBoolean(value) {
-  if (value === undefined) return undefined;
-  if (value === 'true' || value === '1' || value === true) return true;
-  if (value === 'false' || value === '0' || value === false) return false;
-  return null;
 }
 
 function parseColorAndStatusFilters(req, res) {
@@ -72,7 +65,7 @@ export function createFamiliesRouter(
   fieldExecRepo = fieldExecutiveRepository
 ) {
   const router = Router();
-  const optionalAuthenticateActor = createOptionalAuthenticateActor(adminRepo, fieldExecRepo);
+  const authenticateActor = createAuthenticateActor(adminRepo, fieldExecRepo);
 
   /**
    * @openapi
@@ -81,7 +74,6 @@ export function createFamiliesRouter(
    *     summary: List voter families (automatically scoped to authenticated admin/executive partyCode)
    *     tags: [Families]
    *     security:
-   *       - {}
    *       - BearerAuth: []
    *     parameters:
    *       - in: query
@@ -117,7 +109,7 @@ export function createFamiliesRouter(
    *       403:
    *         description: Forbidden for another party
    */
-  router.get('/', optionalAuthenticateActor, async (req, res) => {
+  router.get('/', authenticateActor, async (req, res) => {
     const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
     if (partyCode === null) return undefined;
 
@@ -138,7 +130,6 @@ export function createFamiliesRouter(
    *     summary: Get a family with all voter members
    *     tags: [Families]
    *     security:
-   *       - {}
    *       - BearerAuth: []
    *     parameters:
    *       - in: path
@@ -160,7 +151,7 @@ export function createFamiliesRouter(
    *       404:
    *         description: Family not found
    */
-  router.get('/:id', optionalAuthenticateActor, async (req, res) => {
+  router.get('/:id', authenticateActor, async (req, res) => {
     const familyId = parsePositiveInt(req.params.id);
     if (!familyId) {
       return res.status(400).json({ error: 'Valid numeric family ID is required' });
@@ -186,7 +177,6 @@ export function createVotersRouter(
 ) {
   const router = Router();
   const authenticateActor = createAuthenticateActor(adminRepo, fieldExecRepo);
-  const optionalAuthenticateActor = createOptionalAuthenticateActor(adminRepo, fieldExecRepo);
 
   /**
    * @openapi
@@ -221,7 +211,6 @@ export function createVotersRouter(
    *     summary: List Indian voters with pagination, search, ward, and color/status filters
    *     tags: [Voters]
    *     security:
-   *       - {}
    *       - BearerAuth: []
    *     parameters:
    *       - in: query
@@ -266,10 +255,6 @@ export function createVotersRouter(
    *           type: string
    *         description: Filter by status meaning or direct color code (loyal, opponent, doubted, other, chocolate, orange, blue, violet, pink)
    *       - in: query
-   *         name: hasVoted
-   *         schema:
-   *           type: boolean
-   *       - in: query
    *         name: page
    *         schema:
    *           type: integer
@@ -294,7 +279,7 @@ export function createVotersRouter(
    *       403:
    *         description: Forbidden for another party
    */
-  router.get('/', optionalAuthenticateActor, async (req, res) => {
+  router.get('/', authenticateActor, async (req, res) => {
     const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
     if (partyCode === null) return undefined;
 
@@ -307,11 +292,6 @@ export function createVotersRouter(
       if (!familyId) {
         return res.status(400).json({ error: 'familyId must be a positive integer' });
       }
-    }
-
-    const hasVoted = parseOptionalBoolean(req.query.hasVoted);
-    if (hasVoted === null) {
-      return res.status(400).json({ error: 'hasVoted must be true or false' });
     }
 
     const filters = parseColorAndStatusFilters(req, res);
@@ -327,7 +307,6 @@ export function createVotersRouter(
       wardNo: typeof wardParam === 'string' ? wardParam.trim() : undefined,
       colorCode: filters.colorCode,
       status: filters.status,
-      hasVoted,
       page: pagination.page,
       limit: pagination.limit,
     });
@@ -342,7 +321,6 @@ export function createVotersRouter(
    *     summary: Get voter by ID with family info
    *     tags: [Voters]
    *     security:
-   *       - {}
    *       - BearerAuth: []
    *     parameters:
    *       - in: path
@@ -364,7 +342,7 @@ export function createVotersRouter(
    *       404:
    *         description: Voter not found
    */
-  router.get('/:id', optionalAuthenticateActor, async (req, res) => {
+  router.get('/:id', authenticateActor, async (req, res) => {
     const voterId = parsePositiveInt(req.params.id);
     if (!voterId) {
       return res.status(400).json({ error: 'Valid numeric voter ID is required' });
@@ -382,67 +360,10 @@ export function createVotersRouter(
 
   /**
    * @openapi
-   * /api/voters/{id}/vote-status:
-   *   patch:
-   *     summary: Update voter voting status (Admin or Field Executive of the voter's party)
-   *     tags: [Voters]
-   *     security:
-   *       - BearerAuth: []
-   *     parameters:
-   *       - in: path
-   *         name: id
-   *         required: true
-   *         schema:
-   *           type: integer
-   *     requestBody:
-   *       required: true
-   *       content:
-   *         application/json:
-   *           schema:
-   *             $ref: '#/components/schemas/UpdateVoteStatusRequest'
-   *     responses:
-   *       200:
-   *         description: Updated voter record
-   *         content:
-   *           application/json:
-   *             schema:
-   *               $ref: '#/components/schemas/Voter'
-   *       400:
-   *         description: Invalid request
-   *       401:
-   *         description: Unauthorized
-   *       403:
-   *         description: Forbidden for another party
-   *       404:
-   *         description: Voter not found
-   */
-  router.patch('/:id/vote-status', authenticateActor, async (req, res) => {
-    const voterId = parsePositiveInt(req.params.id);
-    if (!voterId) {
-      return res.status(400).json({ error: 'Valid numeric voter ID is required' });
-    }
-    if (typeof req.body?.hasVoted !== 'boolean') {
-      return res.status(400).json({ error: 'hasVoted boolean is required' });
-    }
-
-    const existing = await voterRepo.findVoterById(voterId);
-    if (!existing) {
-      return res.status(404).json({ error: 'Voter not found' });
-    }
-    if (!ensureResourceMatchesActorParty(req, res, existing.partyCode)) {
-      return undefined;
-    }
-
-    const updated = await voterRepo.updateVoteStatus(voterId, req.body.hasVoted);
-    return res.json(updated);
-  });
-
-  /**
-   * @openapi
    * /api/voters/{id}/status:
    *   patch:
    *     summary: Update voter color-coded status (Admin or Field Executive of the voter's party)
-   *     description: Defaults to 'pending' (not visited). Setting any color code (green, red, yellow, white, chocolate, orange, blue, violet, pink) or meaning (loyal, opponent, doubted, other) automatically marks the voter as visited (isVisited=true). Setting 'pending' marks isVisited=false.
+   *     description: Defaults to 'pending' (not visited). Setting any color code (green, red, yellow, white, chocolate, orange, blue, violet, pink) or meaning (loyal, opponent, doubted, other) automatically marks the voter as visited (isVisited=true). When called by a Field Executive, automatically updates all family members in the same family to the same color code and status. Setting 'pending' marks isVisited=false.
    *     tags: [Voters]
    *     security:
    *       - BearerAuth: []
@@ -497,11 +418,15 @@ export function createVotersRouter(
       return undefined;
     }
 
-    const visitedByExecutiveId =
-      req.actor?.type === 'field_executive' ? req.fieldExecutive.id : undefined;
+    const isExecutive = req.actor?.type === 'field_executive';
+    const visitedByExecutiveId = isExecutive ? req.fieldExecutive.id : undefined;
+    const applyToFamily = isExecutive
+      ? req.body?.applyToFamily !== false
+      : Boolean(req.body?.applyToFamily);
     const updated = await voterRepo.updateColorStatus(voterId, {
       ...resolved,
       visitedByExecutiveId,
+      applyToFamily,
     });
     return res.json(updated);
   });
@@ -515,7 +440,7 @@ export function createWardsRouter(
   fieldExecRepo = fieldExecutiveRepository
 ) {
   const router = Router();
-  const optionalAuthenticateActor = createOptionalAuthenticateActor(adminRepo, fieldExecRepo);
+  const authenticateActor = createAuthenticateActor(adminRepo, fieldExecRepo);
 
   /**
    * @openapi
@@ -524,7 +449,6 @@ export function createWardsRouter(
    *     summary: List wards with pagination, search, ward, and voter status filters
    *     tags: [Wards]
    *     security:
-   *       - {}
    *       - BearerAuth: []
    *     parameters:
    *       - in: query
@@ -556,10 +480,6 @@ export function createWardsRouter(
    *         schema:
    *           type: string
    *         description: Filter wards containing voters with color code (green, red, yellow, white, chocolate, orange, blue, violet, pink)
-   *       - in: query
-   *         name: hasVoted
-   *         schema:
-   *           type: boolean
    *       - in: query
    *         name: state
    *         schema:
@@ -593,17 +513,12 @@ export function createWardsRouter(
    *       403:
    *         description: Forbidden for another party
    */
-  router.get('/', optionalAuthenticateActor, async (req, res) => {
+  router.get('/', authenticateActor, async (req, res) => {
     const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
     if (partyCode === null) return undefined;
 
     const pagination = parsePaginationParams(req, res);
     if (!pagination) return undefined;
-
-    const hasVoted = parseOptionalBoolean(req.query.hasVoted);
-    if (hasVoted === null) {
-      return res.status(400).json({ error: 'hasVoted must be true or false' });
-    }
 
     const filters = parseColorAndStatusFilters(req, res);
     if (!filters) return undefined;
@@ -615,7 +530,6 @@ export function createWardsRouter(
       search: typeof req.query.search === 'string' ? req.query.search.trim() : undefined,
       colorCode: filters.colorCode,
       status: filters.status,
-      hasVoted,
       state: typeof req.query.state === 'string' ? req.query.state.trim() : undefined,
       city: typeof req.query.city === 'string' ? req.query.city.trim() : undefined,
       page: pagination.page,
@@ -631,7 +545,6 @@ export function createWardsRouter(
    *     summary: Get ward statistics (total wards, polling booths, and listed voters count)
    *     tags: [Wards]
    *     security:
-   *       - {}
    *       - BearerAuth: []
    *     parameters:
    *       - in: query
@@ -659,10 +572,6 @@ export function createWardsRouter(
    *         schema:
    *           type: string
    *       - in: query
-   *         name: hasVoted
-   *         schema:
-   *           type: boolean
-   *       - in: query
    *         name: state
    *         schema:
    *           type: string
@@ -682,14 +591,9 @@ export function createWardsRouter(
    *       403:
    *         description: Forbidden for another party
    */
-  router.get('/stats', optionalAuthenticateActor, async (req, res) => {
+  router.get('/stats', authenticateActor, async (req, res) => {
     const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
     if (partyCode === null) return undefined;
-
-    const hasVoted = parseOptionalBoolean(req.query.hasVoted);
-    if (hasVoted === null) {
-      return res.status(400).json({ error: 'hasVoted must be true or false' });
-    }
 
     const filters = parseColorAndStatusFilters(req, res);
     if (!filters) return undefined;
@@ -701,7 +605,6 @@ export function createWardsRouter(
       search: typeof req.query.search === 'string' ? req.query.search.trim() : undefined,
       colorCode: filters.colorCode,
       status: filters.status,
-      hasVoted,
       state: typeof req.query.state === 'string' ? req.query.state.trim() : undefined,
       city: typeof req.query.city === 'string' ? req.query.city.trim() : undefined,
     });
@@ -715,7 +618,6 @@ export function createWardsRouter(
    *     summary: Get a ward with all families and people under it
    *     tags: [Wards]
    *     security:
-   *       - {}
    *       - BearerAuth: []
    *     parameters:
    *       - in: path
@@ -740,10 +642,6 @@ export function createWardsRouter(
    *         name: status
    *         schema:
    *           type: string
-   *       - in: query
-   *         name: hasVoted
-   *         schema:
-   *           type: boolean
    *     responses:
    *       200:
    *         description: Ward details, families, and people under this ward
@@ -758,14 +656,9 @@ export function createWardsRouter(
    *       404:
    *         description: Ward not found
    */
-  router.get('/:wardNo', optionalAuthenticateActor, async (req, res) => {
+  router.get('/:wardNo', authenticateActor, async (req, res) => {
     const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
     if (partyCode === null) return undefined;
-
-    const hasVoted = parseOptionalBoolean(req.query.hasVoted);
-    if (hasVoted === null) {
-      return res.status(400).json({ error: 'hasVoted must be true or false' });
-    }
 
     const filters = parseColorAndStatusFilters(req, res);
     if (!filters) return undefined;
@@ -775,7 +668,6 @@ export function createWardsRouter(
       search: typeof req.query.search === 'string' ? req.query.search.trim() : undefined,
       colorCode: filters.colorCode,
       status: filters.status,
-      hasVoted,
     });
     if (!ward) {
       return res.status(404).json({ error: 'Ward not found' });
@@ -790,7 +682,6 @@ export function createWardsRouter(
    *     summary: List all families under a specific ward
    *     tags: [Wards]
    *     security:
-   *       - {}
    *       - BearerAuth: []
    *     parameters:
    *       - in: path
@@ -817,7 +708,7 @@ export function createWardsRouter(
    *       404:
    *         description: Ward not found
    */
-  router.get('/:wardNo/families', optionalAuthenticateActor, async (req, res) => {
+  router.get('/:wardNo/families', authenticateActor, async (req, res) => {
     const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
     if (partyCode === null) return undefined;
 
@@ -836,7 +727,6 @@ export function createWardsRouter(
    *     summary: List all people (voters) under a specific ward
    *     tags: [Wards]
    *     security:
-   *       - {}
    *       - BearerAuth: []
    *     parameters:
    *       - in: path
@@ -861,10 +751,6 @@ export function createWardsRouter(
    *         name: status
    *         schema:
    *           type: string
-   *       - in: query
-   *         name: hasVoted
-   *         schema:
-   *           type: boolean
    *     responses:
    *       200:
    *         description: Voters in the ward
@@ -881,14 +767,9 @@ export function createWardsRouter(
    *       404:
    *         description: Ward not found
    */
-  router.get('/:wardNo/voters', optionalAuthenticateActor, async (req, res) => {
+  router.get('/:wardNo/voters', authenticateActor, async (req, res) => {
     const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
     if (partyCode === null) return undefined;
-
-    const hasVoted = parseOptionalBoolean(req.query.hasVoted);
-    if (hasVoted === null) {
-      return res.status(400).json({ error: 'hasVoted must be true or false' });
-    }
 
     const filters = parseColorAndStatusFilters(req, res);
     if (!filters) return undefined;
@@ -905,7 +786,6 @@ export function createWardsRouter(
       search: typeof req.query.search === 'string' ? req.query.search.trim() : undefined,
       colorCode: filters.colorCode,
       status: filters.status,
-      hasVoted,
     });
     return res.json(voters);
   });

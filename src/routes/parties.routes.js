@@ -5,17 +5,9 @@ import { fieldExecutiveRepository } from '../repositories/fieldExecutive.reposit
 import {
   createAuthenticateActor,
   createAuthenticateAdmin,
-  createOptionalAuthenticateActor,
 } from '../middleware/auth.js';
 import { resolveVoterColorStatus } from '../constants/voterStatus.js';
 import { resolveScopedPartyCode } from '../utils/partyScope.js';
-
-function parseOptionalBoolean(value) {
-  if (value === undefined) return undefined;
-  if (value === 'true' || value === '1' || value === true) return true;
-  if (value === 'false' || value === '0' || value === false) return false;
-  return null;
-}
 
 export function createPartiesRouter(
   voterRepo = voterRepository,
@@ -25,7 +17,6 @@ export function createPartiesRouter(
   const router = Router();
   const authenticateAdmin = createAuthenticateAdmin(adminRepo);
   const authenticateActor = createAuthenticateActor(adminRepo, fieldExecRepo);
-  const optionalAuthenticateActor = createOptionalAuthenticateActor(adminRepo, fieldExecRepo);
 
   /**
    * @openapi
@@ -116,7 +107,6 @@ export function createPartiesRouter(
    *     summary: List parties with ward, family, and voter counts (scoped by token partyCode when authenticated)
    *     tags: [Parties]
    *     security:
-   *       - {}
    *       - BearerAuth: []
    *     parameters:
    *       - in: query
@@ -141,7 +131,7 @@ export function createPartiesRouter(
    *               items:
    *                 $ref: '#/components/schemas/Party'
    */
-  router.get('/', optionalAuthenticateActor, async (req, res) => {
+  router.get('/', authenticateActor, async (req, res) => {
     const actorPartyCode = req.actor?.partyCode ?? null;
     if (actorPartyCode) {
       const party = await voterRepo.findPartyByCode(actorPartyCode);
@@ -185,6 +175,12 @@ export function createPartiesRouter(
    *         description: Duplicate partyCode
    */
   router.post('/', authenticateAdmin, async (req, res) => {
+    if (req.admin?.partyId !== null && req.admin?.partyId !== undefined) {
+      return res.status(403).json({
+        error: 'Access denied: only global admins can create parties',
+      });
+    }
+
     const partyCode = normalizePartyCode(req.body?.partyCode);
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     const shortName = typeof req.body?.shortName === 'string' ? req.body.shortName.trim() : null;
@@ -212,7 +208,6 @@ export function createPartiesRouter(
    *     summary: Get a party by unique partyCode along with its wards
    *     tags: [Parties]
    *     security:
-   *       - {}
    *       - BearerAuth: []
    *     parameters:
    *       - in: path
@@ -233,7 +228,7 @@ export function createPartiesRouter(
    *       404:
    *         description: Party not found
    */
-  router.get('/:partyCode', optionalAuthenticateActor, async (req, res) => {
+  router.get('/:partyCode', authenticateActor, async (req, res) => {
     const scopedCode = resolveScopedPartyCode(req, res, req.params.partyCode);
     if (scopedCode === null) return undefined;
 
@@ -251,7 +246,6 @@ export function createPartiesRouter(
    *     summary: List all wards belonging to a party
    *     tags: [Parties]
    *     security:
-   *       - {}
    *       - BearerAuth: []
    *     parameters:
    *       - in: path
@@ -274,7 +268,7 @@ export function createPartiesRouter(
    *       404:
    *         description: Party not found
    */
-  router.get('/:partyCode/wards', optionalAuthenticateActor, async (req, res) => {
+  router.get('/:partyCode/wards', authenticateActor, async (req, res) => {
     const scopedCode = resolveScopedPartyCode(req, res, req.params.partyCode);
     if (scopedCode === null) return undefined;
 
@@ -373,7 +367,6 @@ export function createPartiesRouter(
    *     summary: Get a party's ward with all its families and peoples
    *     tags: [Parties]
    *     security:
-   *       - {}
    *       - BearerAuth: []
    *     parameters:
    *       - in: path
@@ -400,10 +393,6 @@ export function createPartiesRouter(
    *         name: status
    *         schema:
    *           type: string
-   *       - in: query
-   *         name: hasVoted
-   *         schema:
-   *           type: boolean
    *     responses:
    *       200:
    *         description: Ward details, families, and voters
@@ -418,14 +407,9 @@ export function createPartiesRouter(
    *       404:
    *         description: Party or ward not found
    */
-  router.get('/:partyCode/wards/:wardNo', optionalAuthenticateActor, async (req, res) => {
+  router.get('/:partyCode/wards/:wardNo', authenticateActor, async (req, res) => {
     const scopedCode = resolveScopedPartyCode(req, res, req.params.partyCode);
     if (scopedCode === null) return undefined;
-
-    const hasVoted = parseOptionalBoolean(req.query.hasVoted);
-    if (hasVoted === null) {
-      return res.status(400).json({ error: 'hasVoted must be true or false' });
-    }
 
     let colorCode;
     if (typeof req.query.colorCode === 'string' && req.query.colorCode.trim()) {
@@ -450,7 +434,6 @@ export function createPartiesRouter(
       search: typeof req.query.search === 'string' ? req.query.search.trim() : undefined,
       colorCode,
       status,
-      hasVoted,
     });
     if (!ward) {
       return res.status(404).json({ error: 'Ward not found for this party' });
@@ -465,7 +448,6 @@ export function createPartiesRouter(
    *     summary: List all peoples (voters) under a party's ward
    *     tags: [Parties]
    *     security:
-   *       - {}
    *       - BearerAuth: []
    *     parameters:
    *       - in: path
@@ -492,10 +474,6 @@ export function createPartiesRouter(
    *         name: status
    *         schema:
    *           type: string
-   *       - in: query
-   *         name: hasVoted
-   *         schema:
-   *           type: boolean
    *     responses:
    *       200:
    *         description: List of voters in the party's ward
@@ -510,14 +488,9 @@ export function createPartiesRouter(
    *       404:
    *         description: Party or ward not found
    */
-  router.get('/:partyCode/wards/:wardNo/voters', optionalAuthenticateActor, async (req, res) => {
+  router.get('/:partyCode/wards/:wardNo/voters', authenticateActor, async (req, res) => {
     const scopedCode = resolveScopedPartyCode(req, res, req.params.partyCode);
     if (scopedCode === null) return undefined;
-
-    const hasVoted = parseOptionalBoolean(req.query.hasVoted);
-    if (hasVoted === null) {
-      return res.status(400).json({ error: 'hasVoted must be true or false' });
-    }
 
     let colorCode;
     if (typeof req.query.colorCode === 'string' && req.query.colorCode.trim()) {
@@ -542,7 +515,6 @@ export function createPartiesRouter(
       search: typeof req.query.search === 'string' ? req.query.search.trim() : undefined,
       colorCode,
       status,
-      hasVoted,
     });
     if (!ward) {
       return res.status(404).json({ error: 'Ward not found for this party' });

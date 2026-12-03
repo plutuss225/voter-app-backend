@@ -64,8 +64,9 @@ router.get('/db', async (_req, res) => {
       timestamp: new Date().toISOString(),
     });
   } catch (err) {
+    console.error('Database health check failed:', err.message);
     return res.status(503).json({
-      error: err.message || 'Database connection failed',
+      error: 'Database connection failed',
     });
   }
 });

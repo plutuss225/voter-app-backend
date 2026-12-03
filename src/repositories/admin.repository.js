@@ -18,7 +18,7 @@ export function toPublicAdmin(row) {
 
 const ADMIN_SELECT = `
   SELECT a.id, a.party_id, p.party_code, p.name AS party_name,
-         a.name, a.email, a.password_hash, a.role, a.is_active,
+         a.name, a.email, a.password_hash, a.role, a.is_active, a.token_version,
          a.last_login_at, a.created_at
   FROM admins a
   LEFT JOIN parties p ON p.id = a.party_id
@@ -49,11 +49,51 @@ export const adminRepository = {
     return toPublicAdmin(created);
   },
 
+  /**
+   * Atomically creates the initial bootstrap admin only if the admins table is still empty.
+   * Uses a MySQL advisory lock to prevent concurrent TOCTOU registration races.
+   */
+  async createBootstrapAdmin({ partyId = null, name, email, passwordHash, role = 'admin' }) {
+    const connection = await pool.getConnection();
+    let lockAcquired = false;
+    try {
+      const [lockRows] = await connection.query("SELECT GET_LOCK('voter_app_admin_bootstrap', 10) AS acquired");
+      lockAcquired = Number(lockRows[0]?.acquired ?? 0) === 1;
+      if (!lockAcquired) {
+        throw new Error('Could not acquire bootstrap registration lock');
+      }
+
+      const [countRows] = await connection.query('SELECT COUNT(*) AS total FROM admins');
+      if (Number(countRows[0]?.total ?? 0) > 0) {
+        return { conflict: true };
+      }
+
+      const [result] = await connection.query(
+        'INSERT INTO admins (party_id, name, email, password_hash, role) VALUES (?, ?, ?, ?, ?)',
+        [partyId, name, email, passwordHash, role]
+      );
+      const [rows] = await connection.query(`${ADMIN_SELECT} WHERE a.id = ? LIMIT 1`, [result.insertId]);
+      return { admin: toPublicAdmin(rows[0]) };
+    } finally {
+      if (lockAcquired) {
+        await connection.query("SELECT RELEASE_LOCK('voter_app_admin_bootstrap')").catch(() => {});
+      }
+      connection.release();
+    }
+  },
+
   async updateLastLogin(id) {
     await pool.query('UPDATE admins SET last_login_at = NOW() WHERE id = ?', [id]);
   },
 
   async updatePasswordHash(id, passwordHash) {
-    await pool.query('UPDATE admins SET password_hash = ? WHERE id = ?', [passwordHash, id]);
+    await pool.query(
+      'UPDATE admins SET password_hash = ?, token_version = token_version + 1 WHERE id = ?',
+      [passwordHash, id]
+    );
+  },
+
+  async revokeTokens(id) {
+    await pool.query('UPDATE admins SET token_version = token_version + 1 WHERE id = ?', [id]);
   },
 };

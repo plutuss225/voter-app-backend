@@ -4,8 +4,9 @@ import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
 import { adminRepository, toPublicAdmin } from '../repositories/admin.repository.js';
 import { fieldExecutiveRepository } from '../repositories/fieldExecutive.repository.js';
-import { normalizePartyCode, voterRepository } from '../repositories/voter.repository.js';
+import { normalizePartyCode, normalizeWardList, voterRepository } from '../repositories/voter.repository.js';
 import { createAuthenticateAdmin } from '../middleware/auth.js';
+import { createAuthRateLimiter } from '../middleware/rateLimiter.js';
 import {
   ensureResourceMatchesActorParty,
   parseOptionalBoolean,
@@ -34,9 +35,13 @@ function signAdminToken(admin) {
       role: admin.role,
       partyId: admin.partyId ?? admin.party_id ?? null,
       partyCode: admin.partyCode ?? admin.party_code ?? null,
+      tokenVersion: Number(admin.token_version ?? admin.tokenVersion ?? 1),
       type: 'admin',
     },
-    env.jwt.secret
+    env.jwt.secret,
+    {
+      algorithm: 'HS256',
+    }
   );
 }
 
@@ -46,10 +51,12 @@ function signAdminToken(admin) {
 export function createAdminRouter(
   adminRepo = adminRepository,
   voterRepo = voterRepository,
-  fieldExecRepo = fieldExecutiveRepository
+  fieldExecRepo = fieldExecutiveRepository,
+  rateLimitConfig
 ) {
   const router = Router();
   const authenticateAdmin = createAuthenticateAdmin(adminRepo);
+  const authLimiter = createAuthRateLimiter(rateLimitConfig?.authMax, rateLimitConfig?.windowMs);
 
   /**
    * @openapi
@@ -98,11 +105,14 @@ export function createAdminRouter(
    */
   router.post(
     '/register',
+    authLimiter,
     async (req, res, next) => {
       const total = await adminRepo.countAdmins();
       if (total === 0) {
+        req.isBootstrapRegistration = true;
         return next();
       }
+      req.isBootstrapRegistration = false;
       return authenticateAdmin(req, res, next);
     },
     async (req, res) => {
@@ -125,17 +135,46 @@ export function createAdminRouter(
       }
 
       let partyId = null;
-      const partyCode = normalizePartyCode(req.body?.partyCode);
-      if (partyCode) {
-        const party = await voterRepo.findPartyByCode(partyCode);
+      const requestedPartyCode = normalizePartyCode(req.body?.partyCode);
+
+      if (!req.isBootstrapRegistration && req.admin?.partyCode) {
+        // Party-scoped admins may only register admins within their own party and cannot escalate to global admin.
+        if (requestedPartyCode && requestedPartyCode !== req.admin.partyCode) {
+          return res.status(403).json({
+            error: `Access denied: your account is restricted to party ${req.admin.partyCode}`,
+          });
+        }
+        partyId = req.admin.partyId;
+      } else if (requestedPartyCode) {
+        const party = await voterRepo.findPartyByCode(requestedPartyCode);
         if (!party) {
-          return res.status(404).json({ error: `Party not found for partyCode ${partyCode}` });
+          return res.status(404).json({ error: `Party not found for partyCode ${requestedPartyCode}` });
         }
         partyId = party.id;
       }
 
       const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
-      const admin = await adminRepo.create({ partyId, name, email, passwordHash });
+
+      if (req.isBootstrapRegistration) {
+        if (typeof adminRepo.createBootstrapAdmin === 'function') {
+          const bootstrapResult = await adminRepo.createBootstrapAdmin({
+            partyId,
+            name,
+            email,
+            passwordHash,
+            role: 'admin',
+          });
+          if (bootstrapResult.conflict) {
+            return res.status(401).json({ error: 'Authentication token required' });
+          }
+          return res.status(201).json({ admin: bootstrapResult.admin });
+        }
+        if ((await adminRepo.countAdmins()) > 0) {
+          return res.status(401).json({ error: 'Authentication token required' });
+        }
+      }
+
+      const admin = await adminRepo.create({ partyId, name, email, passwordHash, role: 'admin' });
       return res.status(201).json({ admin });
     }
   );
@@ -179,7 +218,7 @@ export function createAdminRouter(
    *             schema:
    *               $ref: '#/components/schemas/ErrorResponse'
    */
-  router.post('/login', async (req, res) => {
+  router.post('/login', authLimiter, async (req, res) => {
     const email = normalizeEmail(req.body?.email);
     const password = req.body?.password;
 
@@ -203,8 +242,9 @@ export function createAdminRouter(
 
     await adminRepo.updateLastLogin(admin.id);
     const updatedAdmin = await adminRepo.findById(admin.id);
-    const publicAdmin = toPublicAdmin(updatedAdmin ?? admin);
-    const token = signAdminToken(publicAdmin);
+    const adminRecord = updatedAdmin ?? admin;
+    const publicAdmin = toPublicAdmin(adminRecord);
+    const token = signAdminToken(adminRecord);
 
     return res.json({
       token,
@@ -277,7 +317,7 @@ export function createAdminRouter(
    *             schema:
    *               $ref: '#/components/schemas/ErrorResponse'
    */
-  router.post('/change-password', authenticateAdmin, async (req, res) => {
+  router.post('/change-password', authLimiter, authenticateAdmin, async (req, res) => {
     const currentPassword = req.body?.currentPassword;
     const newPassword = req.body?.newPassword;
 
@@ -302,33 +342,57 @@ export function createAdminRouter(
     return res.json({ message: 'Password updated successfully' });
   });
 
+  function parseDateFilterParam(rawValue, fieldName, res) {
+    if (rawValue === undefined || rawValue === null) return undefined;
+    if (typeof rawValue !== 'string') {
+      res.status(400).json({ error: `${fieldName} must be in YYYY-MM-DD format` });
+      return null;
+    }
+    const trimmed = rawValue.trim();
+    if (!trimmed) return undefined;
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      res.status(400).json({ error: `${fieldName} must be in YYYY-MM-DD format` });
+      return null;
+    }
+    const parsed = new Date(`${trimmed}T00:00:00Z`);
+    if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== trimmed) {
+      res.status(400).json({ error: `${fieldName} is not a valid calendar date` });
+      return null;
+    }
+    return trimmed;
+  }
+
   function parseReportFilters(req, res) {
     const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
     if (partyCode === null) return null;
 
-    let boothId;
-    if (req.query.boothId !== undefined) {
-      boothId = parsePositiveInt(req.query.boothId);
-      if (!boothId) {
-        res.status(400).json({ error: 'boothId must be a positive integer' });
-        return null;
-      }
+    const wardNos = normalizeWardList(req.query.wards ?? req.query.wardNo ?? req.query.ward);
+
+    const exactDate = parseDateFilterParam(req.query.date, 'date', res);
+    if (exactDate === null) return null;
+
+    let startDate = parseDateFilterParam(req.query.startDate ?? req.query.fromDate, 'startDate', res);
+    if (startDate === null) return null;
+
+    let endDate = parseDateFilterParam(req.query.endDate ?? req.query.toDate, 'endDate', res);
+    if (endDate === null) return null;
+
+    if (exactDate) {
+      startDate = exactDate;
+      endDate = exactDate;
     }
 
-    const hasVoted = parseOptionalBoolean(req.query.hasVoted);
-    if (hasVoted === null) {
-      res.status(400).json({ error: 'hasVoted must be true or false' });
+    if (startDate && endDate && startDate > endDate) {
+      res.status(400).json({ error: 'startDate must be on or before endDate' });
       return null;
     }
 
-    const wardParam = req.query.wardNo ?? req.query.ward;
     return {
       partyCode,
-      wardNo: typeof wardParam === 'string' ? wardParam.trim() : undefined,
-      boothId,
-      state: typeof req.query.state === 'string' ? req.query.state.trim() : undefined,
-      city: typeof req.query.city === 'string' ? req.query.city.trim() : undefined,
-      hasVoted,
+      wardNos,
+      startDate,
+      endDate,
     };
   }
 
@@ -337,40 +401,34 @@ export function createAdminRouter(
    * /api/admin/reports/stats:
    *   get:
    *     summary: Get summary statistics for the admin report page
-   *     description: Returns totalVoters, visitedVoters, pendingVoters, and totalBooths for the admin report page, scoped to the signed-in admin's partyCode.
+   *     description: Returns totalVoters, visitedVoters, pendingVoters, and totalBooths for the signed-in admin's party, filterable by wards and date only.
    *     tags: [Admin]
    *     security:
    *       - BearerAuth: []
    *     parameters:
    *       - in: query
-   *         name: partyCode
+   *         name: wards
    *         schema:
    *           type: string
+   *         description: Filter by one or more ward numbers (comma-separated, e.g. 24 or 24,25)
    *       - in: query
-   *         name: wardNo
+   *         name: date
    *         schema:
    *           type: string
+   *           format: date
+   *         description: Filter for a single date (YYYY-MM-DD)
    *       - in: query
-   *         name: ward
+   *         name: startDate
    *         schema:
    *           type: string
-   *         description: Alias for wardNo
+   *           format: date
+   *         description: Range start date (YYYY-MM-DD)
    *       - in: query
-   *         name: boothId
-   *         schema:
-   *           type: integer
-   *       - in: query
-   *         name: state
+   *         name: endDate
    *         schema:
    *           type: string
-   *       - in: query
-   *         name: city
-   *         schema:
-   *           type: string
-   *       - in: query
-   *         name: hasVoted
-   *         schema:
-   *           type: boolean
+   *           format: date
+   *         description: Range end date (YYYY-MM-DD)
    *     responses:
    *       200:
    *         description: Admin report summary statistics
@@ -398,40 +456,34 @@ export function createAdminRouter(
    * /api/admin/reports/status-colors:
    *   get:
    *     summary: Get status color code counts for the admin report page
-   *     description: Returns total/visited/pending voter counts, counts & percentages for every color code (green, red, yellow, white, chocolate, orange, blue, violet, pink, plus pending), and a ward-by-ward breakdown, scoped to the signed-in admin's partyCode.
+   *     description: Returns total/visited/pending voter counts, counts & percentages for every color code (green, red, yellow, white, chocolate, orange, blue, violet, pink, plus pending), and a ward-by-ward breakdown for the signed-in admin's party, filterable by wards and date only.
    *     tags: [Admin]
    *     security:
    *       - BearerAuth: []
    *     parameters:
    *       - in: query
-   *         name: partyCode
+   *         name: wards
    *         schema:
    *           type: string
+   *         description: Filter by one or more ward numbers (comma-separated, e.g. 24 or 24,25)
    *       - in: query
-   *         name: wardNo
+   *         name: date
    *         schema:
    *           type: string
+   *           format: date
+   *         description: Filter for a single date (YYYY-MM-DD)
    *       - in: query
-   *         name: ward
+   *         name: startDate
    *         schema:
    *           type: string
-   *         description: Alias for wardNo
+   *           format: date
+   *         description: Range start date (YYYY-MM-DD)
    *       - in: query
-   *         name: boothId
-   *         schema:
-   *           type: integer
-   *       - in: query
-   *         name: state
+   *         name: endDate
    *         schema:
    *           type: string
-   *       - in: query
-   *         name: city
-   *         schema:
-   *           type: string
-   *       - in: query
-   *         name: hasVoted
-   *         schema:
-   *           type: boolean
+   *           format: date
+   *         description: Range end date (YYYY-MM-DD)
    *     responses:
    *       200:
    *         description: Status color code count report
@@ -452,6 +504,117 @@ export function createAdminRouter(
 
     const report = await voterRepo.getStatusColorReport(filters);
     return res.json(report);
+  });
+
+  /**
+   * @openapi
+   * /api/admin/dashboard/stats:
+   *   get:
+   *     summary: Get admin dashboard summary stats (total voters, number of wards, number of booths)
+   *     tags: [Admin]
+   *     security:
+   *       - BearerAuth: []
+   *     responses:
+   *       200:
+   *         description: Dashboard summary stats scoped to the signed-in admin's partyCode
+   *         content:
+   *           application/json:
+   *             schema:
+   *               $ref: '#/components/schemas/AdminDashboardStatsResponse'
+   *       401:
+   *         description: Unauthorized
+   *       403:
+   *         description: Forbidden for another party
+   */
+  router.get('/dashboard/stats', authenticateAdmin, async (req, res) => {
+    const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
+    if (partyCode === null) return undefined;
+
+    const stats = await voterRepo.getDashboardStats({ partyCode });
+    return res.json(stats);
+  });
+
+  /**
+   * @openapi
+   * /api/admin/dashboard/wards:
+   *   get:
+   *     summary: Get admin dashboard ward definitions array
+   *     description: Returns ward-level dashboard metrics matching the WardDefinition format (id, wardNo, name, zone, totalElectors, pendingBloAudit, boothsCount, amfCompliantBooths, slaCompliance, eroOfficer).
+   *     tags: [Admin]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: query
+   *         name: search
+   *         schema:
+   *           type: string
+   *       - in: query
+   *         name: zone
+   *         schema:
+   *           type: string
+   *           enum: ['Zone A', 'Zone B', 'Zone C', 'Zone D']
+   *     responses:
+   *       200:
+   *         description: Array of dashboard ward definitions
+   *         content:
+   *           application/json:
+   *             schema:
+   *               type: array
+   *               items:
+   *                 $ref: '#/components/schemas/DashboardWardDefinition'
+   *       401:
+   *         description: Unauthorized
+   *       403:
+   *         description: Forbidden for another party
+   */
+  router.get('/dashboard/wards', authenticateAdmin, async (req, res) => {
+    const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
+    if (partyCode === null) return undefined;
+
+    const wards = await voterRepo.getDashboardWards({
+      partyCode,
+      search: typeof req.query.search === 'string' ? req.query.search.trim() : undefined,
+      zone: typeof req.query.zone === 'string' ? req.query.zone.trim() : undefined,
+    });
+    return res.json(wards);
+  });
+
+  /**
+   * @openapi
+   * /api/admin/dashboard/voter-distribution:
+   *   get:
+   *     summary: Get admin dashboard voter distribution segments
+   *     description: Returns Loyal, Opposition, Neutral, and Others voter distribution segments with percentages and UI color styling metadata.
+   *     tags: [Admin]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: query
+   *         name: wards
+   *         schema:
+   *           type: string
+   *         description: Optional comma-separated ward numbers (e.g. 24 or 24,25)
+   *     responses:
+   *       200:
+   *         description: Voter distribution segments for the dashboard chart
+   *         content:
+   *           application/json:
+   *             schema:
+   *               type: array
+   *               items:
+   *                 $ref: '#/components/schemas/VoterDistributionSegment'
+   *       401:
+   *         description: Unauthorized
+   *       403:
+   *         description: Forbidden for another party
+   */
+  router.get('/dashboard/voter-distribution', authenticateAdmin, async (req, res) => {
+    const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
+    if (partyCode === null) return undefined;
+
+    const wardNos = normalizeWardList(req.query.wards ?? req.query.wardNo ?? req.query.ward);
+    const segments = await voterRepo.getDashboardVoterDistribution({ partyCode, wardNos });
+    return res.json(segments);
   });
 
   /**

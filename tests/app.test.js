@@ -4,7 +4,7 @@ import http from 'node:http';
 
 process.env.NODE_ENV = 'test';
 
-const { default: app } = await import('../src/app.js');
+const { default: app, createApp } = await import('../src/app.js');
 
 let server;
 let baseUrl;
@@ -94,38 +94,167 @@ describe('Voter App Backend API & Swagger UI', () => {
     assert.equal(lanSpec.servers[0].url, 'http://192.168.1.76:3000');
   });
 
-  it('supports listing, creating, and voting on polls', async () => {
-    const createRes = await fetch(`${baseUrl}/api/polls`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        question: 'Favorite runtime?',
-        options: ['Node.js', 'Deno'],
-      }),
-    });
-    assert.equal(createRes.status, 201);
-    const created = await createRes.json();
-    assert.equal(created.question, 'Favorite runtime?');
-    assert.equal(created.options.length, 2);
+  it('requires authentication on polls and enforces single vote per actor', async () => {
+    // Unauthenticated requests are blocked
+    assert.equal((await fetch(`${baseUrl}/api/polls`)).status, 401);
+    assert.equal(
+      (
+        await fetch(`${baseUrl}/api/polls`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ question: 'Unauth?', options: ['A', 'B'] }),
+        })
+      ).status,
+      401
+    );
+    assert.equal(
+      (
+        await fetch(`${baseUrl}/api/polls/1/vote`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ optionId: 'opt-1' }),
+        })
+      ).status,
+      401
+    );
 
-    const voteRes = await fetch(`${baseUrl}/api/polls/${created.id}/vote`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ optionId: 'opt-1' }),
+    // Authenticated admin creates a poll and actor votes once
+    const admins = [];
+    let nextAdminId = 1;
+    const mockAdminRepo = {
+      async countAdmins() {
+        return admins.length;
+      },
+      async findByEmail(email) {
+        return admins.find((a) => a.email === email) ?? null;
+      },
+      async findById(id) {
+        return admins.find((a) => a.id === id) ?? null;
+      },
+      async create({ partyId = null, name, email, passwordHash, role = 'admin' }) {
+        const record = {
+          id: nextAdminId++,
+          party_id: partyId,
+          party_code: null,
+          party_name: null,
+          name,
+          email,
+          password_hash: passwordHash,
+          role,
+          is_active: 1,
+          token_version: 1,
+          last_login_at: null,
+          created_at: new Date().toISOString(),
+        };
+        admins.push(record);
+        return {
+          id: record.id,
+          partyId: null,
+          partyCode: null,
+          partyName: null,
+          name: record.name,
+          email: record.email,
+          role: record.role,
+          isActive: true,
+          lastLoginAt: null,
+          createdAt: record.created_at,
+        };
+      },
+      async updateLastLogin(id) {
+        const a = admins.find((x) => x.id === id);
+        if (a) a.last_login_at = new Date().toISOString();
+      },
+    };
+    const mockFieldExecRepo = {
+      async findById() {
+        return null;
+      },
+    };
+
+    const authedApp = createApp({ adminRepo: mockAdminRepo, fieldExecRepo: mockFieldExecRepo });
+    let authedServer;
+    let authedUrl;
+    await new Promise((resolve) => {
+      authedServer = authedApp.listen(0, () => {
+        authedUrl = `http://127.0.0.1:${authedServer.address().port}`;
+        resolve();
+      });
     });
-    assert.equal(voteRes.status, 200);
-    const voted = await voteRes.json();
-    assert.equal(voted.options[0].votes, 1);
+
+    try {
+      await fetch(`${authedUrl}/api/admin/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'polladmin@voterapp.com', password: 'Password123!' }),
+      });
+      const loginRes = await fetch(`${authedUrl}/api/admin/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'polladmin@voterapp.com', password: 'Password123!' }),
+      });
+      const { token } = await loginRes.json();
+
+      const badRes = await fetch(`${authedUrl}/api/polls`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ question: 'Incomplete', options: ['Only one'] }),
+      });
+      assert.equal(badRes.status, 400);
+
+      const createRes = await fetch(`${authedUrl}/api/polls`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          question: 'Favorite runtime?',
+          options: ['Node.js', 'Deno'],
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+      assert.equal(created.question, 'Favorite runtime?');
+      assert.equal(created.options.length, 2);
+
+      const listRes = await fetch(`${authedUrl}/api/polls`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(listRes.status, 200);
+
+      const voteRes = await fetch(`${authedUrl}/api/polls/${created.id}/vote`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ optionId: 'opt-1' }),
+      });
+      assert.equal(voteRes.status, 200);
+      const voted = await voteRes.json();
+      assert.equal(voted.options[0].votes, 1);
+
+      // Duplicate vote by same actor is blocked with 409
+      const dupVoteRes = await fetch(`${authedUrl}/api/polls/${created.id}/vote`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ optionId: 'opt-1' }),
+      });
+      assert.equal(dupVoteRes.status, 409);
+    } finally {
+      await new Promise((resolve, reject) => {
+        authedServer.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
   });
 
-  it('validates poll creation and unknown routes', async () => {
-    const badRes = await fetch(`${baseUrl}/api/polls`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question: 'Incomplete', options: ['Only one'] }),
-    });
-    assert.equal(badRes.status, 400);
-
+  it('returns 404 for unknown routes', async () => {
     const missingRes = await fetch(`${baseUrl}/api/does-not-exist`);
     assert.equal(missingRes.status, 404);
   });

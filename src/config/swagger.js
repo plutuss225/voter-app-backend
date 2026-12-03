@@ -197,7 +197,6 @@ const options = {
             totalVoters: { type: 'integer', example: 24 },
             visitedVoters: { type: 'integer', example: 21 },
             pendingVoters: { type: 'integer', example: 3 },
-            votedCount: { type: 'integer', example: 14 },
             counts: { $ref: '#/components/schemas/StatusColorCountMap' },
             statusColors: {
               type: 'array',
@@ -217,6 +216,43 @@ const options = {
             visitedVoters: { type: 'integer', example: 21 },
             pendingVoters: { type: 'integer', example: 3 },
             totalBooths: { type: 'integer', example: 4 },
+          },
+        },
+        AdminDashboardStatsResponse: {
+          type: 'object',
+          properties: {
+            partyCode: { type: 'string', nullable: true, example: 'PTY-DL-01' },
+            totalVoters: { type: 'integer', example: 24 },
+            totalWards: { type: 'integer', example: 2 },
+            totalBooths: { type: 'integer', example: 4 },
+          },
+        },
+        DashboardWardDefinition: {
+          type: 'object',
+          properties: {
+            id: { type: 'integer', example: 1 },
+            wardNo: { type: 'string', example: '24' },
+            name: { type: 'string', example: 'Shastri Nagar - Ward 24' },
+            zone: { type: 'string', enum: ['Zone A', 'Zone B', 'Zone C', 'Zone D'], example: 'Zone A' },
+            totalElectors: { type: 'integer', example: 20 },
+            pendingBloAudit: { type: 'integer', example: 2 },
+            boothsCount: { type: 'integer', example: 3 },
+            amfCompliantBooths: { type: 'integer', example: 3 },
+            slaCompliance: { type: 'number', example: 90 },
+            eroOfficer: { type: 'string', example: 'A. Kulkarni' },
+          },
+        },
+        VoterDistributionSegment: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', enum: ['loyal', 'opposition', 'neutral', 'others'], example: 'loyal' },
+            label: { type: 'string', example: 'Loyal' },
+            count: { type: 'integer', example: 7 },
+            percentage: { type: 'integer', example: 29 },
+            color: { type: 'string', example: '#16A34A' },
+            labelColor: { type: 'string', example: '#FFFFFF' },
+            pillBg: { type: 'string', example: '#E6F7ED' },
+            pillText: { type: 'string', example: '#15803D' },
           },
         },
         FieldExecutive: {
@@ -263,7 +299,6 @@ const options = {
             totalVisited: { type: 'integer', example: 12 },
             partyTotalVoters: { type: 'integer', example: 24 },
             visitPercentage: { type: 'number', example: 50 },
-            votedCount: { type: 'integer', example: 7 },
             counts: { $ref: '#/components/schemas/StatusColorCountMap' },
             statusColors: {
               type: 'array',
@@ -320,6 +355,97 @@ const options = {
             fieldExecutive: { $ref: '#/components/schemas/FieldExecutive' },
           },
         },
+        ScrollPaginationMeta: {
+          type: 'object',
+          properties: {
+            page: { type: 'integer', example: 1 },
+            limit: { type: 'integer', example: 20 },
+            offset: { type: 'integer', example: 0 },
+            total: { type: 'integer', example: 35 },
+            totalPages: { type: 'integer', example: 3 },
+            hasMore: { type: 'boolean', example: true },
+            hasNextPage: { type: 'boolean', example: true },
+            hasPrevPage: { type: 'boolean', example: false },
+            nextPage: { type: 'integer', nullable: true, example: 2 },
+            nextOffset: { type: 'integer', nullable: true, example: 20 },
+            nextLimit: { type: 'integer', nullable: true, example: 10 },
+          },
+        },
+        ExecutiveVoterScrollResponse: {
+          type: 'object',
+          properties: {
+            ward: {
+              type: 'object',
+              nullable: true,
+              properties: {
+                id: { type: 'integer', example: 1 },
+                partyCode: { type: 'string', example: 'PTY-DL-01' },
+                wardNo: { type: 'string', example: '24' },
+                wardName: { type: 'string', example: 'Shastri Nagar - Ward 24' },
+              },
+            },
+            data: {
+              type: 'array',
+              items: { $ref: '#/components/schemas/Voter' },
+            },
+            pagination: { $ref: '#/components/schemas/ScrollPaginationMeta' },
+          },
+        },
+        ExecutiveVoterDetailResponse: {
+          allOf: [
+            { $ref: '#/components/schemas/Voter' },
+            {
+              type: 'object',
+              properties: {
+                family: { $ref: '#/components/schemas/FamilyWithMembers' },
+              },
+            },
+          ],
+        },
+        ExecutiveWardStatItem: {
+          type: 'object',
+          properties: {
+            wardId: { type: 'integer', example: 21 },
+            wardNo: { type: 'string', example: '24' },
+            wardName: { type: 'string', example: 'Shastri Nagar - Ward 24' },
+            totalVoters: { type: 'integer', example: 20 },
+            visitedVoters: { type: 'integer', example: 18 },
+            pendingVoters: { type: 'integer', example: 2 },
+          },
+        },
+        ExecutiveReportStatsResponse: {
+          type: 'object',
+          properties: {
+            partyCode: { type: 'string', nullable: true, example: 'PTY-DL-01' },
+            totalVoters: { type: 'integer', example: 24 },
+            visitedVoters: { type: 'integer', example: 21 },
+            pendingVoters: { type: 'integer', example: 3 },
+            byWard: {
+              type: 'array',
+              items: { $ref: '#/components/schemas/ExecutiveWardStatItem' },
+            },
+          },
+        },
+        AreaProgressItem: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', example: 'Street No. 4, Shastri Nagar' },
+            percentage: { type: 'integer', example: 80 },
+            visitedCount: { type: 'integer', example: 280 },
+            totalCount: { type: 'integer', example: 350 },
+          },
+        },
+        ExecutiveWardProgressItem: {
+          allOf: [
+            { $ref: '#/components/schemas/ExecutiveWardStatItem' },
+            {
+              type: 'object',
+              properties: {
+                percentage: { type: 'number', example: 90 },
+              },
+            },
+          ],
+        },
         Family: {
           type: 'object',
           properties: {
@@ -342,6 +468,9 @@ const options = {
           type: 'object',
           properties: {
             id: { type: 'integer', example: 1 },
+            wardId: { type: 'integer', nullable: true, example: 1 },
+            wardNo: { type: 'string', nullable: true, example: '24' },
+            wardName: { type: 'string', nullable: true, example: 'Shastri Nagar - Ward 24' },
             familyId: { type: 'integer', example: 1 },
             epicNumber: { type: 'string', example: 'DLX4829101' },
             fullName: { type: 'string', example: 'Rajesh Kumar Sharma' },
@@ -361,8 +490,8 @@ const options = {
               example: 'green',
             },
             status: { type: 'string', example: 'pending' },
-            hasVoted: { type: 'boolean', example: true },
             isVisited: { type: 'boolean', example: false },
+            isVip: { type: 'boolean', example: false },
             family: { $ref: '#/components/schemas/Family' },
             createdAt: { type: 'string', format: 'date-time' },
           },
@@ -381,13 +510,6 @@ const options = {
             },
           ],
         },
-        UpdateVoteStatusRequest: {
-          type: 'object',
-          required: ['hasVoted'],
-          properties: {
-            hasVoted: { type: 'boolean', example: true },
-          },
-        },
         VoterStatusColor: {
           type: 'object',
           properties: {
@@ -405,6 +527,22 @@ const options = {
               example: 'green',
             },
             status: { type: 'string', example: 'loyal' },
+            applyToFamily: {
+              type: 'boolean',
+              description: 'Automatically applies color code to all family members for field executives (defaults to true for executives, false for admins)',
+              example: true,
+            },
+          },
+        },
+        UpdateVoterVipRequest: {
+          type: 'object',
+          properties: {
+            isVip: {
+              type: 'boolean',
+              description: 'Mark (true) or unmark (false) voter as VIP. Defaults to true if omitted.',
+              default: true,
+              example: true,
+            },
           },
         },
         WardSummary: {
@@ -423,7 +561,6 @@ const options = {
             pincode: { type: 'string', example: '110092' },
             familyCount: { type: 'integer', example: 5 },
             voterCount: { type: 'integer', example: 20 },
-            votedCount: { type: 'integer', example: 12 },
           },
         },
         Party: {
@@ -440,7 +577,6 @@ const options = {
             wardCount: { type: 'integer', example: 2 },
             familyCount: { type: 'integer', example: 6 },
             voterCount: { type: 'integer', example: 24 },
-            votedCount: { type: 'integer', example: 15 },
             createdAt: { type: 'string', format: 'date-time' },
           },
         },
@@ -608,7 +744,6 @@ const options = {
             totalWards: { type: 'integer', example: 2 },
             totalPollingBooths: { type: 'integer', example: 4 },
             listedVotersCount: { type: 'integer', example: 24 },
-            votedCount: { type: 'integer', example: 14 },
             totalFamilies: { type: 'integer', example: 6 },
             statusBreakdown: {
               type: 'array',
@@ -680,7 +815,6 @@ const options = {
               enum: ['green', 'red', 'yellow', 'white', 'chocolate', 'orange', 'blue', 'violet', 'pink'],
               example: 'green',
             },
-            hasVoted: { type: 'boolean', example: false },
           },
         },
         WardDetail: {
