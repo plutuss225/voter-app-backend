@@ -23,16 +23,19 @@ export function createApp({ adminRepo, voterRepo, fieldExecRepo, boothRepo, rate
     app.set('trust proxy', env.trustProxy);
   }
 
-  // In production use strict Helmet defaults; in dev allow Swagger UI assets and LAN HTTP.
-  app.use(
-    isProduction
-      ? helmet()
-      : helmet({
-          contentSecurityPolicy: false,
-          crossOriginOpenerPolicy: false,
-          originAgentCluster: false,
-        })
-  );
+  // Use strict Helmet on API routes; relax CSP/COOP only on /api-docs for Swagger UI assets.
+  const strictHelmet = helmet();
+  const docsHelmet = helmet({
+    contentSecurityPolicy: false,
+    crossOriginOpenerPolicy: false,
+    originAgentCluster: false,
+  });
+  app.use((req, res, next) => {
+    if (req.path.startsWith('/api-docs')) {
+      return docsHelmet(req, res, next);
+    }
+    return isProduction ? strictHelmet(req, res, next) : docsHelmet(req, res, next);
+  });
   const corsOptions = Array.isArray(env.corsOrigin)
     ? {
         origin(origin, callback) {
@@ -51,7 +54,7 @@ export function createApp({ adminRepo, voterRepo, fieldExecRepo, boothRepo, rate
   }
   app.use(express.json({ limit: '100kb' }));
 
-  if (!isProduction) {
+  if (process.env.DISABLE_SWAGGER !== 'true') {
     app.get('/', (_req, res) => {
       res.redirect('/api-docs');
     });
