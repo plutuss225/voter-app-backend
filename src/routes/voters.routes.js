@@ -3,6 +3,7 @@ import { normalizeWardNo, voterRepository } from '../repositories/voter.reposito
 import { adminRepository } from '../repositories/admin.repository.js';
 import { fieldExecutiveRepository } from '../repositories/fieldExecutive.repository.js';
 import { createAuthenticateActor } from '../middleware/auth.js';
+import { broadcastVoterUpdate } from '../utils/realtimeEvents.js';
 import { VOTER_STATUS_COLORS, resolveVoterColorStatus } from '../constants/voterStatus.js';
 import { ensureResourceMatchesActorParty, resolveScopedPartyCode } from '../utils/partyScope.js';
 
@@ -427,6 +428,11 @@ export function createVotersRouter(
       ...resolved,
       visitedByExecutiveId,
       applyToFamily,
+    });
+    broadcastVoterUpdate({
+      partyCode: existing.partyCode,
+      action: 'status_updated',
+      voter: updated,
     });
     return res.json(updated);
   });

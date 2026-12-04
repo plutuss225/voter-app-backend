@@ -936,6 +936,22 @@ describe('Field Executive Signup & Signin API', () => {
       countsBody.chartSegments.map((s) => s.key),
       ['green', 'yellow', 'red'],
     );
+
+    // Marathi & English language toggler (?lang=mr vs ?lang=en)
+    const mrCountsRes = await fetch(`${baseUrl}/api/field-executives/reports/voter-counts?lang=mr`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(mrCountsRes.status, 200);
+    const mrCountsBody = await mrCountsRes.json();
+    assert.equal(mrCountsBody.chartSegments[0].label, 'हिरवा');
+
+    const mrVoterRes = await fetch(`${baseUrl}/api/field-executives/voters/${ownVoter.id}?lang=mr`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(mrVoterRes.status, 200);
+    const mrVoterBody = await mrVoterRes.json();
+    assert.equal(mrVoterBody.colorLabel, 'निळा');
+    assert.equal(mrVoterBody.statusLabel, 'निळा');
     const siblingBody = await siblingRes.json();
     assert.equal(siblingBody.colorCode, 'blue');
     assert.equal(siblingBody.status, 'blue');

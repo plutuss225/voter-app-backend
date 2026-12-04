@@ -10,6 +10,7 @@ import {
 import { normalizePartyCode, voterRepository } from '../repositories/voter.repository.js';
 import { createAuthenticateAdmin, createAuthenticateFieldExecutive } from '../middleware/auth.js';
 import { createAuthRateLimiter } from '../middleware/rateLimiter.js';
+import { broadcastVoterUpdate } from '../utils/realtimeEvents.js';
 import { resolveVoterColorStatus } from '../constants/voterStatus.js';
 import {
   ensureResourceMatchesActorParty,
@@ -560,6 +561,11 @@ export function createFieldExecutiveRouter(
       visitedByExecutiveId: req.fieldExecutive.id,
       applyToFamily: req.body?.applyToFamily !== false,
     });
+    broadcastVoterUpdate({
+      partyCode: existing.partyCode,
+      action: 'status_updated',
+      voter: updated,
+    });
     return res.json(updated);
   });
 
@@ -621,6 +627,11 @@ export function createFieldExecutiveRouter(
     }
 
     const updated = await voterRepo.updateVipStatus(voterId, isVip);
+    broadcastVoterUpdate({
+      partyCode: existing.partyCode,
+      action: 'vip_updated',
+      voter: updated,
+    });
     return res.json(updated);
   });
 
@@ -703,6 +714,11 @@ export function createFieldExecutiveRouter(
     }
 
     const updated = await voterRepo.updateVoterCondition(voterId, normalizedCondition);
+    broadcastVoterUpdate({
+      partyCode: existing.partyCode,
+      action: 'condition_updated',
+      voter: updated,
+    });
     return res.json(updated);
   });
 
