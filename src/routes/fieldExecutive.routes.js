@@ -110,7 +110,7 @@ export function createFieldExecutiveRouter(
    *       409:
    *         description: Email or phone already registered
    */
-  router.post('/signup', authLimiter, async (req, res) => {
+  router.post('/signup', authLimiter, authenticateAdmin, async (req, res) => {
     const body = req.body ?? {};
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     const phone = normalizePhone(body.phone ?? body.phoneNo);
@@ -443,6 +443,7 @@ export function createFieldExecutiveRouter(
       colorCode: statusFilters.colorCode,
       status: statusFilters.status,
       isVip,
+      area: typeof req.query.area === 'string' && req.query.area.trim() ? req.query.area.trim() : undefined,
       page,
       offset,
       limit,
@@ -771,6 +772,11 @@ export function createFieldExecutiveRouter(
    *       401:
    *         description: Unauthorized
    */
+  router.get('/areas', authenticateFieldExecutive, async (req, res) => {
+    const areas = await voterRepo.listExecutiveAreas(parseExecutiveWardFilter(req));
+    return res.json({ areas });
+  });
+
   router.get('/reports/stats', authenticateFieldExecutive, async (req, res) => {
     const stats = await voterRepo.getExecutiveWardStats(parseExecutiveWardFilter(req));
     return res.json(stats);

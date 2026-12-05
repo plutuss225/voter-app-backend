@@ -167,10 +167,12 @@ try {
       const gender = mapGender(row.GENDER);
       const mobile = cleanPhone(row.WHATSAPP_NUMBER) || cleanPhone(row.ALTERNATE_NUMBER);
       const serialNo = Number.parseInt(row.SR_NO, 10) || (i + j + 1);
+      const area = String(row.VILLAGE_LOCAL || '').trim().slice(0, 150) || null;
 
       values.push([
         partyId,
         wardId,
+        area,
         familyId,
         epic,
         fullName,
@@ -193,7 +195,7 @@ try {
     if (values.length > 0) {
       const [res] = await pool.query(
         `INSERT IGNORE INTO voters (
-          party_id, ward_id, family_id, epic_number, full_name, relation_type,
+          party_id, ward_id, area, family_id, epic_number, full_name, relation_type,
           relative_name, relationship_to_head, gender, age, date_of_birth,
           mobile, part_number, serial_number, color_code, status, is_visited, is_vip
         ) VALUES ?`,
