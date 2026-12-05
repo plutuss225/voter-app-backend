@@ -872,8 +872,8 @@ export const voterRepository = {
       params.push(isVip ? 1 : 0);
     }
     if (area) {
-      conditions.push('v.area = ?');
-      params.push(area);
+      conditions.push('v.area LIKE ?');
+      params.push(`%${escapeLikePattern(area.trim())}%`);
     }
 
     const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';

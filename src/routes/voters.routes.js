@@ -476,6 +476,19 @@ export function createVotersRouter(
     );
   });
 
+  router.get('/areas', authenticateActor, async (req, res) => {
+    const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
+    if (partyCode === null) return undefined;
+
+    const rawWardNo = req.query.wardNo ?? req.query.ward;
+    const areas = await voterRepo.listExecutiveAreas({
+      partyCode,
+      wardName: typeof req.query.wardName === 'string' && req.query.wardName.trim() ? req.query.wardName.trim() : undefined,
+      wardNo: typeof rawWardNo === 'string' && rawWardNo.trim() ? rawWardNo.trim() : undefined,
+    });
+    return res.json({ areas });
+  });
+
   /**
    * @openapi
    * /api/voters:
