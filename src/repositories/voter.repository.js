@@ -1022,6 +1022,23 @@ export const voterRepository = {
     return toPublicVoter(rows[0] ?? null);
   },
 
+  async findVoterByEpic(epicNumber) {
+    const normalized = typeof epicNumber === 'string' ? epicNumber.trim().toUpperCase() : '';
+    if (!normalized) return null;
+    const [rows] = await pool.query(
+      `SELECT v.*, p.party_code, w.ward_name, f.family_code, f.head_name, f.house_no, f.address_line,
+              f.ward_no, f.polling_booth, f.constituency, f.city, f.state, f.pincode
+       FROM voters v
+       INNER JOIN families f ON f.id = v.family_id
+       LEFT JOIN parties p ON p.id = v.party_id
+       LEFT JOIN wards w ON w.id = v.ward_id
+       WHERE v.epic_number = ?
+       LIMIT 1`,
+      [normalized]
+    );
+    return toPublicVoter(rows[0] ?? null);
+  },
+
   async findVoterWithFamilyById(id) {
     const voter = await this.findVoterById(id);
     if (!voter) return null;

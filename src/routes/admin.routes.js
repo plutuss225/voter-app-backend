@@ -1,8 +1,9 @@
-import { Router } from 'express';
+import express, { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
 import { adminRepository, toPublicAdmin } from '../repositories/admin.repository.js';
+import { eventRepository } from '../repositories/event.repository.js';
 import { fieldExecutiveRepository } from '../repositories/fieldExecutive.repository.js';
 import { normalizePartyCode, normalizeWardList, voterRepository } from '../repositories/voter.repository.js';
 import { createAuthenticateAdmin } from '../middleware/auth.js';
@@ -52,7 +53,8 @@ export function createAdminRouter(
   adminRepo = adminRepository,
   voterRepo = voterRepository,
   fieldExecRepo = fieldExecutiveRepository,
-  rateLimitConfig
+  rateLimitConfig,
+  eventRepo = eventRepository
 ) {
   const router = Router();
   const authenticateAdmin = createAuthenticateAdmin(adminRepo);
@@ -281,6 +283,70 @@ export function createAdminRouter(
    */
   router.get('/me', authenticateAdmin, (req, res) => {
     res.json({ admin: req.admin });
+  });
+
+  /**
+   * @openapi
+   * /api/admin/me:
+   *   patch:
+   *     summary: Edit authenticated admin profile (name, email)
+   *     tags: [Admin]
+   *     security:
+   *       - BearerAuth: []
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             properties:
+   *               name:
+   *                 type: string
+   *                 example: Updated Admin Name
+   *               email:
+   *                 type: string
+   *                 format: email
+   *                 example: updated.admin@voterapp.com
+   *     responses:
+   *       200:
+   *         description: Updated admin profile
+   *       400:
+   *         description: Validation error
+   *       401:
+   *         description: Unauthorized
+   *       409:
+   *         description: Email already in use
+   */
+  router.patch('/me', authenticateAdmin, async (req, res) => {
+    const hasName = req.body?.name !== undefined;
+    const hasEmail = req.body?.email !== undefined;
+
+    if (!hasName && !hasEmail) {
+      return res.status(400).json({ error: 'At least one of name or email is required' });
+    }
+
+    let name;
+    if (hasName) {
+      name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
+      if (!name) {
+        return res.status(400).json({ error: 'name must be a non-empty string' });
+      }
+    }
+
+    let email;
+    if (hasEmail) {
+      email = normalizeEmail(req.body.email);
+      if (!EMAIL_REGEX.test(email)) {
+        return res.status(400).json({ error: 'A valid email address is required' });
+      }
+      const existing = await adminRepo.findByEmail(email);
+      if (existing && existing.id !== req.admin.id) {
+        return res.status(409).json({ error: 'An admin with this email already exists' });
+      }
+    }
+
+    const updated = await adminRepo.updateProfile(req.admin.id, { name, email });
+    return res.json({ admin: updated });
   });
 
   /**
@@ -730,6 +796,375 @@ export function createAdminRouter(
     }
 
     return res.json(details);
+  });
+
+  /**
+   * @openapi
+   * /api/admin/events:
+   *   get:
+   *     summary: List events for the admin's party
+   *     tags: [Admin]
+   *     security:
+   *       - BearerAuth: []
+   *     responses:
+   *       200:
+   *         description: Paginated list of events
+   */
+  router.get('/events', authenticateAdmin, async (req, res) => {
+    const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
+    if (partyCode === null) return undefined;
+
+    const pagination = parsePaginationParams(req, res);
+    if (!pagination) return undefined;
+
+    const result = await eventRepo.listPaginated({
+      partyCode,
+      search: typeof req.query.search === 'string' ? req.query.search.trim() : undefined,
+      ...pagination,
+    });
+    return res.json(result);
+  });
+
+  /**
+   * @openapi
+   * /api/admin/events:
+   *   post:
+   *     summary: Create a new event (eventName, place, location)
+   *     tags: [Admin]
+   *     security:
+   *       - BearerAuth: []
+   *     responses:
+   *       201:
+   *         description: Event created
+   */
+  function parseEventImageInput(body) {
+    const raw = body?.imageBase64 ?? body?.image;
+    if (raw === undefined) return { provided: false };
+    if (raw === null || raw === '') {
+      return { provided: true, imageData: null, imageMimeType: null };
+    }
+    if (typeof raw !== 'string') {
+      return { error: 'imageBase64 must be a base64 string or data URL' };
+    }
+
+    let mimeType = typeof body?.imageMimeType === 'string' ? body.imageMimeType.trim().toLowerCase() : 'image/png';
+    let base64Str = raw.trim();
+    const dataUrlMatch = base64Str.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+    if (dataUrlMatch) {
+      mimeType = dataUrlMatch[1].toLowerCase();
+      base64Str = dataUrlMatch[2];
+    }
+
+    const allowedMimes = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif']);
+    if (!allowedMimes.has(mimeType)) {
+      return { error: 'Unsupported image format. Allowed: jpeg, png, webp, gif' };
+    }
+
+    const buffer = Buffer.from(base64Str, 'base64');
+    if (buffer.length === 0) {
+      return { error: 'Invalid base64 image data' };
+    }
+    if (buffer.length > 4 * 1024 * 1024) {
+      return { error: 'Event image must be 4 MB or smaller' };
+    }
+    return { provided: true, imageData: buffer, imageMimeType: mimeType };
+  }
+
+  const eventJsonParser = express.json({ limit: '6mb' });
+
+  router.post('/events', eventJsonParser, authenticateAdmin, async (req, res) => {
+    const body = req.body ?? {};
+    const eventName = typeof (body.eventName ?? body.name) === 'string' ? (body.eventName ?? body.name).trim() : '';
+    const place = typeof body.place === 'string' ? body.place.trim() : '';
+    const location = typeof body.location === 'string' ? body.location.trim() : '';
+    const description = typeof body.description === 'string' && body.description.trim() ? body.description.trim() : null;
+    const eventDate = typeof body.eventDate === 'string' && body.eventDate.trim() ? body.eventDate.trim() : null;
+
+    if (!eventName || !place || !location) {
+      return res.status(400).json({ error: 'eventName, place, and location are required' });
+    }
+
+    const parsedImage = parseEventImageInput(body);
+    if (parsedImage.error) {
+      return res.status(400).json({ error: parsedImage.error });
+    }
+
+    const scopedPartyCode = resolveScopedPartyCode(req, res, body.partyCode);
+    if (scopedPartyCode === null) return undefined;
+
+    let partyId = req.admin.partyId ?? null;
+    if (scopedPartyCode && scopedPartyCode !== req.admin.partyCode) {
+      const party = await voterRepo.findPartyByCode(scopedPartyCode);
+      if (!party) {
+        return res.status(404).json({ error: `Party not found for partyCode ${scopedPartyCode}` });
+      }
+      partyId = party.id;
+    }
+
+    const created = await eventRepo.create({
+      partyId,
+      createdByAdminId: req.admin.id,
+      eventName,
+      place,
+      location,
+      eventDate,
+      description,
+      imageData: parsedImage.imageData ?? null,
+      imageMimeType: parsedImage.imageMimeType ?? null,
+    });
+    return res.status(201).json(created);
+  });
+
+  router.get('/events/voter-frequency', authenticateAdmin, async (req, res) => {
+    const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
+    if (partyCode === null) return undefined;
+
+    const pagination = parsePaginationParams(req, res);
+    if (!pagination) return undefined;
+
+    const result = await eventRepo.listVoterFrequencyPaginated({
+      partyCode,
+      search: typeof req.query.search === 'string' ? req.query.search.trim() : undefined,
+      page: pagination.page,
+      limit: pagination.limit,
+    });
+    return res.json(result);
+  });
+
+  router.get('/events/:id/image', authenticateAdmin, async (req, res) => {
+    const eventId = parsePositiveInt(req.params.id);
+    if (!eventId) {
+      return res.status(400).json({ error: 'Valid numeric event ID is required' });
+    }
+
+    const imageRecord = await eventRepo.findImageById(eventId);
+    if (!imageRecord || !imageRecord.imageData) {
+      return res.status(404).json({ error: 'Event image not found' });
+    }
+    if (!ensureResourceMatchesActorParty(req, res, imageRecord.partyCode)) {
+      return undefined;
+    }
+
+    res.setHeader('Content-Type', imageRecord.imageMimeType || 'image/png');
+    return res.send(imageRecord.imageData);
+  });
+
+  /**
+   * @openapi
+   * /api/admin/events/frequent-visitors:
+   *   get:
+   *     summary: Get voters who frequently visit events (sorted by visit count)
+   *     tags: [Admin]
+   *     security:
+   *       - BearerAuth: []
+   */
+  router.get('/events/frequent-visitors', authenticateAdmin, async (req, res) => {
+    const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
+    if (partyCode === null) return undefined;
+
+    const pagination = parsePaginationParams(req, res);
+    if (!pagination) return undefined;
+
+    let minVisits = 1;
+    if (req.query.minVisits !== undefined) {
+      const parsed = parsePositiveInt(req.query.minVisits);
+      if (!parsed) {
+        return res.status(400).json({ error: 'minVisits must be a positive integer' });
+      }
+      minVisits = parsed;
+    }
+
+    const result = await eventRepo.listFrequentVisitorsPaginated({
+      partyCode,
+      minVisits,
+      search: typeof req.query.search === 'string' ? req.query.search.trim() : undefined,
+      ...pagination,
+    });
+    return res.json(result);
+  });
+
+  /**
+   * @openapi
+   * /api/admin/events/{id}:
+   *   get:
+   *     summary: Get event details by ID with paginated list of visited voters
+   *     tags: [Admin]
+   *     security:
+   *       - BearerAuth: []
+   */
+  router.get('/events/:id', authenticateAdmin, async (req, res) => {
+    const eventId = parsePositiveInt(req.params.id);
+    if (!eventId) {
+      return res.status(400).json({ error: 'Valid numeric event ID is required' });
+    }
+
+    const pagination = parsePaginationParams(req, res);
+    if (!pagination) return undefined;
+
+    const details = await eventRepo.findDetailsWithVisitorsPaginated(eventId, pagination);
+    if (!details) {
+      return res.status(404).json({ error: 'Event not found' });
+    }
+    if (!ensureResourceMatchesActorParty(req, res, details.partyCode)) {
+      return undefined;
+    }
+
+    return res.json(details);
+  });
+
+  /**
+   * @openapi
+   * /api/admin/events/frequent-visitors:
+   *   get:
+   *     summary: Get voters who frequently visit events (sorted by visit count)
+   *     tags: [Admin]
+   *     security:
+   *       - BearerAuth: []
+   */
+  router.get('/events/frequent-visitors', authenticateAdmin, async (req, res) => {
+    const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
+    if (partyCode === null) return undefined;
+
+    const pagination = parsePaginationParams(req, res);
+    if (!pagination) return undefined;
+
+    let minVisits = 1;
+    if (req.query.minVisits !== undefined) {
+      const parsed = parsePositiveInt(req.query.minVisits);
+      if (!parsed) {
+        return res.status(400).json({ error: 'minVisits must be a positive integer' });
+      }
+      minVisits = parsed;
+    }
+
+    const result = await eventRepo.listFrequentVisitorsPaginated({
+      partyCode,
+      minVisits,
+      search: typeof req.query.search === 'string' ? req.query.search.trim() : undefined,
+      ...pagination,
+    });
+    return res.json(result);
+  });
+
+  /**
+   * @openapi
+   * /api/admin/events/{id}:
+   *   patch:
+   *     summary: Update an event
+   *     tags: [Admin]
+   *     security:
+   *       - BearerAuth: []
+   */
+  router.patch('/events/:id', eventJsonParser, authenticateAdmin, async (req, res) => {
+    const eventId = parsePositiveInt(req.params.id);
+    if (!eventId) {
+      return res.status(400).json({ error: 'Valid numeric event ID is required' });
+    }
+
+    const existing = await eventRepo.findById(eventId);
+    if (!existing) {
+      return res.status(404).json({ error: 'Event not found' });
+    }
+    if (!ensureResourceMatchesActorParty(req, res, existing.partyCode)) {
+      return undefined;
+    }
+
+    const body = req.body ?? {};
+    const fields = {};
+    if ((body.eventName ?? body.name) !== undefined) {
+      const val = typeof (body.eventName ?? body.name) === 'string' ? (body.eventName ?? body.name).trim() : '';
+      if (!val) return res.status(400).json({ error: 'eventName must be a non-empty string' });
+      fields.eventName = val;
+    }
+    if (body.place !== undefined) {
+      const val = typeof body.place === 'string' ? body.place.trim() : '';
+      if (!val) return res.status(400).json({ error: 'place must be a non-empty string' });
+      fields.place = val;
+    }
+    if (body.location !== undefined) {
+      const val = typeof body.location === 'string' ? body.location.trim() : '';
+      if (!val) return res.status(400).json({ error: 'location must be a non-empty string' });
+      fields.location = val;
+    }
+    if (body.eventDate !== undefined) {
+      fields.eventDate = typeof body.eventDate === 'string' && body.eventDate.trim() ? body.eventDate.trim() : null;
+    }
+    if (body.description !== undefined) {
+      fields.description = typeof body.description === 'string' && body.description.trim() ? body.description.trim() : null;
+    }
+
+    const parsedImage = parseEventImageInput(body);
+    if (parsedImage.error) {
+      return res.status(400).json({ error: parsedImage.error });
+    }
+    if (parsedImage.provided) {
+      fields.imageData = parsedImage.imageData;
+      fields.imageMimeType = parsedImage.imageMimeType;
+    }
+
+    const updated = await eventRepo.update(eventId, fields);
+    return res.json(updated);
+  });
+
+  /**
+   * @openapi
+   * /api/admin/events/frequent-visitors:
+   *   get:
+   *     summary: Get voters who frequently visit events (sorted by visit count)
+   *     tags: [Admin]
+   *     security:
+   *       - BearerAuth: []
+   */
+  router.get('/events/frequent-visitors', authenticateAdmin, async (req, res) => {
+    const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
+    if (partyCode === null) return undefined;
+
+    const pagination = parsePaginationParams(req, res);
+    if (!pagination) return undefined;
+
+    let minVisits = 1;
+    if (req.query.minVisits !== undefined) {
+      const parsed = parsePositiveInt(req.query.minVisits);
+      if (!parsed) {
+        return res.status(400).json({ error: 'minVisits must be a positive integer' });
+      }
+      minVisits = parsed;
+    }
+
+    const result = await eventRepo.listFrequentVisitorsPaginated({
+      partyCode,
+      minVisits,
+      search: typeof req.query.search === 'string' ? req.query.search.trim() : undefined,
+      ...pagination,
+    });
+    return res.json(result);
+  });
+
+  /**
+   * @openapi
+   * /api/admin/events/{id}:
+   *   delete:
+   *     summary: Delete an event
+   *     tags: [Admin]
+   *     security:
+   *       - BearerAuth: []
+   */
+  router.delete('/events/:id', authenticateAdmin, async (req, res) => {
+    const eventId = parsePositiveInt(req.params.id);
+    if (!eventId) {
+      return res.status(400).json({ error: 'Valid numeric event ID is required' });
+    }
+
+    const existing = await eventRepo.findById(eventId);
+    if (!existing) {
+      return res.status(404).json({ error: 'Event not found' });
+    }
+    if (!ensureResourceMatchesActorParty(req, res, existing.partyCode)) {
+      return undefined;
+    }
+
+    await eventRepo.remove(eventId);
+    return res.json({ message: 'Event deleted successfully', id: eventId });
   });
 
   return router;

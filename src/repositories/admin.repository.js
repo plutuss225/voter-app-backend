@@ -96,4 +96,23 @@ export const adminRepository = {
   async revokeTokens(id) {
     await pool.query('UPDATE admins SET token_version = token_version + 1 WHERE id = ?', [id]);
   },
+
+  async updateProfile(id, { name, email }) {
+    const updates = [];
+    const params = [];
+    if (name !== undefined) {
+      updates.push('name = ?');
+      params.push(name);
+    }
+    if (email !== undefined) {
+      updates.push('email = ?');
+      params.push(email);
+    }
+    if (updates.length === 0) {
+      return toPublicAdmin(await this.findById(id));
+    }
+    params.push(id);
+    await pool.query(`UPDATE admins SET ${updates.join(', ')} WHERE id = ?`, params);
+    return toPublicAdmin(await this.findById(id));
+  },
 };

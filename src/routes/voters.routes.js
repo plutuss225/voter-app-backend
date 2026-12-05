@@ -1,8 +1,12 @@
 import { Router } from 'express';
+import jwt from 'jsonwebtoken';
+import { env } from '../config/env.js';
 import { normalizeWardNo, voterRepository } from '../repositories/voter.repository.js';
 import { adminRepository } from '../repositories/admin.repository.js';
+import { eventRepository } from '../repositories/event.repository.js';
 import { fieldExecutiveRepository } from '../repositories/fieldExecutive.repository.js';
-import { createAuthenticateActor } from '../middleware/auth.js';
+import { createAuthenticateActor, createAuthenticateVoter } from '../middleware/auth.js';
+import { createAuthRateLimiter } from '../middleware/rateLimiter.js';
 import { broadcastVoterUpdate } from '../utils/realtimeEvents.js';
 import { VOTER_STATUS_COLORS, resolveVoterColorStatus } from '../constants/voterStatus.js';
 import { ensureResourceMatchesActorParty, resolveScopedPartyCode } from '../utils/partyScope.js';
@@ -67,6 +71,139 @@ export function createFamiliesRouter(
 ) {
   const router = Router();
   const authenticateActor = createAuthenticateActor(adminRepo, fieldExecRepo);
+  const authenticateVoter = createAuthenticateVoter(voterRepo);
+  const authLimiter = createAuthRateLimiter();
+
+  /**
+   * @openapi
+   * /api/voters/login:
+   *   post:
+   *     summary: Voter login using voterId (EPIC number or numeric voter ID)
+   *     tags: [Voters]
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             required: [voterId]
+   *             properties:
+   *               voterId:
+   *                 type: string
+   *                 example: DLX2400101
+   *     responses:
+   *       200:
+   *         description: Voter login successful
+   *       400:
+   *         description: voterId is required
+   *       401:
+   *         description: Invalid voterId
+   */
+  router.post('/login', authLimiter, async (req, res) => {
+    const rawVoterId = req.body?.voterId ?? req.body?.epicNumber ?? req.body?.id;
+    if (rawVoterId === undefined || rawVoterId === null || String(rawVoterId).trim() === '') {
+      return res.status(400).json({ error: 'voterId is required' });
+    }
+
+    const numericId = parsePositiveInt(rawVoterId);
+    const voter = numericId
+      ? await voterRepo.findVoterById(numericId)
+      : await voterRepo.findVoterByEpic(String(rawVoterId));
+
+    if (!voter) {
+      return res.status(401).json({ error: 'Invalid voterId' });
+    }
+
+    const token = jwt.sign(
+      {
+        sub: String(voter.id),
+        epicNumber: voter.epicNumber,
+        partyId: voter.partyId ?? null,
+        partyCode: voter.partyCode ?? null,
+        type: 'voter',
+      },
+      env.jwt.secret,
+      { algorithm: 'HS256' }
+    );
+
+    return res.json({
+      token,
+      tokenType: 'Bearer',
+      expiresIn: null,
+      voter,
+    });
+  });
+
+  router.get('/me', authenticateVoter, (req, res) => {
+    return res.json({ voter: req.voter });
+  });
+
+  /**
+   * @openapi
+   * /api/voters/events:
+   *   get:
+   *     summary: Get event list for authenticated voter's party
+   *     tags: [Voters]
+   *     security:
+   *       - BearerAuth: []
+   */
+  router.get('/events', authenticateVoter, async (req, res) => {
+    const pagination = parsePaginationParams(req, res);
+    if (!pagination) return undefined;
+
+    const result = await eventRepo.listPaginated({
+      partyCode: req.voter.partyCode,
+      voterId: req.voter.id,
+      search: typeof req.query.search === 'string' ? req.query.search.trim() : undefined,
+      ...pagination,
+    });
+    return res.json({
+      ...result,
+      data: result.data.map((ev) => ({
+        ...ev,
+        imageUrl: ev.hasImage ? `/api/voters/events/${ev.id}/image` : null,
+      })),
+    });
+  });
+
+  router.get('/events/:id/image', authenticateVoter, async (req, res) => {
+    const eventId = parsePositiveInt(req.params.id);
+    if (!eventId) {
+      return res.status(400).json({ error: 'Valid numeric event ID is required' });
+    }
+
+    const imageRecord = await eventRepo.findImageById(eventId);
+    if (!imageRecord || !imageRecord.imageData) {
+      return res.status(404).json({ error: 'Event image not found' });
+    }
+    if (!ensureResourceMatchesActorParty(req, res, imageRecord.partyCode)) {
+      return undefined;
+    }
+
+    res.setHeader('Content-Type', imageRecord.imageMimeType || 'image/png');
+    return res.send(imageRecord.imageData);
+  });
+
+  async function handleVisitEvent(req, res) {
+    const eventId = parsePositiveInt(req.params.id);
+    if (!eventId) {
+      return res.status(400).json({ error: 'Valid numeric event ID is required' });
+    }
+
+    const existing = await eventRepo.findById(eventId);
+    if (!existing) {
+      return res.status(404).json({ error: 'Event not found' });
+    }
+    if (!ensureResourceMatchesActorParty(req, res, existing.partyCode)) {
+      return undefined;
+    }
+
+    const visit = await eventRepo.markEventVisited(eventId, req.voter.id);
+    return res.json(visit);
+  }
+
+  router.post('/events/:id/visit', authenticateVoter, handleVisitEvent);
+  router.patch('/events/:id/visit', authenticateVoter, handleVisitEvent);
 
   /**
    * @openapi
@@ -174,10 +311,144 @@ export function createFamiliesRouter(
 export function createVotersRouter(
   voterRepo = voterRepository,
   adminRepo = adminRepository,
-  fieldExecRepo = fieldExecutiveRepository
+  fieldExecRepo = fieldExecutiveRepository,
+  eventRepo = eventRepository
 ) {
   const router = Router();
   const authenticateActor = createAuthenticateActor(adminRepo, fieldExecRepo);
+  const authenticateVoter = createAuthenticateVoter(voterRepo);
+  const authLimiter = createAuthRateLimiter();
+
+  /**
+   * @openapi
+   * /api/voters/login:
+   *   post:
+   *     summary: Voter login using voterId (EPIC number or numeric voter ID)
+   *     tags: [Voters]
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             required: [voterId]
+   *             properties:
+   *               voterId:
+   *                 type: string
+   *                 example: DLX2400101
+   *     responses:
+   *       200:
+   *         description: Voter login successful
+   *       400:
+   *         description: voterId is required
+   *       401:
+   *         description: Invalid voterId
+   */
+  router.post('/login', authLimiter, async (req, res) => {
+    const rawVoterId = req.body?.voterId ?? req.body?.epicNumber ?? req.body?.id;
+    if (rawVoterId === undefined || rawVoterId === null || String(rawVoterId).trim() === '') {
+      return res.status(400).json({ error: 'voterId is required' });
+    }
+
+    const numericId = parsePositiveInt(rawVoterId);
+    const voter = numericId
+      ? await voterRepo.findVoterById(numericId)
+      : await voterRepo.findVoterByEpic(String(rawVoterId));
+
+    if (!voter) {
+      return res.status(401).json({ error: 'Invalid voterId' });
+    }
+
+    const token = jwt.sign(
+      {
+        sub: String(voter.id),
+        epicNumber: voter.epicNumber,
+        partyId: voter.partyId ?? null,
+        partyCode: voter.partyCode ?? null,
+        type: 'voter',
+      },
+      env.jwt.secret,
+      { algorithm: 'HS256' }
+    );
+
+    return res.json({
+      token,
+      tokenType: 'Bearer',
+      expiresIn: null,
+      voter,
+    });
+  });
+
+  router.get('/me', authenticateVoter, (req, res) => {
+    return res.json({ voter: req.voter });
+  });
+
+  /**
+   * @openapi
+   * /api/voters/events:
+   *   get:
+   *     summary: Get event list for authenticated voter's party
+   *     tags: [Voters]
+   *     security:
+   *       - BearerAuth: []
+   */
+  router.get('/events', authenticateVoter, async (req, res) => {
+    const pagination = parsePaginationParams(req, res);
+    if (!pagination) return undefined;
+
+    const result = await eventRepo.listPaginated({
+      partyCode: req.voter.partyCode,
+      voterId: req.voter.id,
+      search: typeof req.query.search === 'string' ? req.query.search.trim() : undefined,
+      ...pagination,
+    });
+    return res.json({
+      ...result,
+      data: result.data.map((ev) => ({
+        ...ev,
+        imageUrl: ev.hasImage ? `/api/voters/events/${ev.id}/image` : null,
+      })),
+    });
+  });
+
+  router.get('/events/:id/image', authenticateVoter, async (req, res) => {
+    const eventId = parsePositiveInt(req.params.id);
+    if (!eventId) {
+      return res.status(400).json({ error: 'Valid numeric event ID is required' });
+    }
+
+    const imageRecord = await eventRepo.findImageById(eventId);
+    if (!imageRecord || !imageRecord.imageData) {
+      return res.status(404).json({ error: 'Event image not found' });
+    }
+    if (!ensureResourceMatchesActorParty(req, res, imageRecord.partyCode)) {
+      return undefined;
+    }
+
+    res.setHeader('Content-Type', imageRecord.imageMimeType || 'image/png');
+    return res.send(imageRecord.imageData);
+  });
+
+  async function handleVisitEvent(req, res) {
+    const eventId = parsePositiveInt(req.params.id);
+    if (!eventId) {
+      return res.status(400).json({ error: 'Valid numeric event ID is required' });
+    }
+
+    const existing = await eventRepo.findById(eventId);
+    if (!existing) {
+      return res.status(404).json({ error: 'Event not found' });
+    }
+    if (!ensureResourceMatchesActorParty(req, res, existing.partyCode)) {
+      return undefined;
+    }
+
+    const visit = await eventRepo.markEventVisited(eventId, req.voter.id);
+    return res.json(visit);
+  }
+
+  router.post('/events/:id/visit', authenticateVoter, handleVisitEvent);
+  router.patch('/events/:id/visit', authenticateVoter, handleVisitEvent);
 
   /**
    * @openapi
@@ -447,6 +718,139 @@ export function createWardsRouter(
 ) {
   const router = Router();
   const authenticateActor = createAuthenticateActor(adminRepo, fieldExecRepo);
+  const authenticateVoter = createAuthenticateVoter(voterRepo);
+  const authLimiter = createAuthRateLimiter();
+
+  /**
+   * @openapi
+   * /api/voters/login:
+   *   post:
+   *     summary: Voter login using voterId (EPIC number or numeric voter ID)
+   *     tags: [Voters]
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             required: [voterId]
+   *             properties:
+   *               voterId:
+   *                 type: string
+   *                 example: DLX2400101
+   *     responses:
+   *       200:
+   *         description: Voter login successful
+   *       400:
+   *         description: voterId is required
+   *       401:
+   *         description: Invalid voterId
+   */
+  router.post('/login', authLimiter, async (req, res) => {
+    const rawVoterId = req.body?.voterId ?? req.body?.epicNumber ?? req.body?.id;
+    if (rawVoterId === undefined || rawVoterId === null || String(rawVoterId).trim() === '') {
+      return res.status(400).json({ error: 'voterId is required' });
+    }
+
+    const numericId = parsePositiveInt(rawVoterId);
+    const voter = numericId
+      ? await voterRepo.findVoterById(numericId)
+      : await voterRepo.findVoterByEpic(String(rawVoterId));
+
+    if (!voter) {
+      return res.status(401).json({ error: 'Invalid voterId' });
+    }
+
+    const token = jwt.sign(
+      {
+        sub: String(voter.id),
+        epicNumber: voter.epicNumber,
+        partyId: voter.partyId ?? null,
+        partyCode: voter.partyCode ?? null,
+        type: 'voter',
+      },
+      env.jwt.secret,
+      { algorithm: 'HS256' }
+    );
+
+    return res.json({
+      token,
+      tokenType: 'Bearer',
+      expiresIn: null,
+      voter,
+    });
+  });
+
+  router.get('/me', authenticateVoter, (req, res) => {
+    return res.json({ voter: req.voter });
+  });
+
+  /**
+   * @openapi
+   * /api/voters/events:
+   *   get:
+   *     summary: Get event list for authenticated voter's party
+   *     tags: [Voters]
+   *     security:
+   *       - BearerAuth: []
+   */
+  router.get('/events', authenticateVoter, async (req, res) => {
+    const pagination = parsePaginationParams(req, res);
+    if (!pagination) return undefined;
+
+    const result = await eventRepo.listPaginated({
+      partyCode: req.voter.partyCode,
+      voterId: req.voter.id,
+      search: typeof req.query.search === 'string' ? req.query.search.trim() : undefined,
+      ...pagination,
+    });
+    return res.json({
+      ...result,
+      data: result.data.map((ev) => ({
+        ...ev,
+        imageUrl: ev.hasImage ? `/api/voters/events/${ev.id}/image` : null,
+      })),
+    });
+  });
+
+  router.get('/events/:id/image', authenticateVoter, async (req, res) => {
+    const eventId = parsePositiveInt(req.params.id);
+    if (!eventId) {
+      return res.status(400).json({ error: 'Valid numeric event ID is required' });
+    }
+
+    const imageRecord = await eventRepo.findImageById(eventId);
+    if (!imageRecord || !imageRecord.imageData) {
+      return res.status(404).json({ error: 'Event image not found' });
+    }
+    if (!ensureResourceMatchesActorParty(req, res, imageRecord.partyCode)) {
+      return undefined;
+    }
+
+    res.setHeader('Content-Type', imageRecord.imageMimeType || 'image/png');
+    return res.send(imageRecord.imageData);
+  });
+
+  async function handleVisitEvent(req, res) {
+    const eventId = parsePositiveInt(req.params.id);
+    if (!eventId) {
+      return res.status(400).json({ error: 'Valid numeric event ID is required' });
+    }
+
+    const existing = await eventRepo.findById(eventId);
+    if (!existing) {
+      return res.status(404).json({ error: 'Event not found' });
+    }
+    if (!ensureResourceMatchesActorParty(req, res, existing.partyCode)) {
+      return undefined;
+    }
+
+    const visit = await eventRepo.markEventVisited(eventId, req.voter.id);
+    return res.json(visit);
+  }
+
+  router.post('/events/:id/visit', authenticateVoter, handleVisitEvent);
+  router.patch('/events/:id/visit', authenticateVoter, handleVisitEvent);
 
   /**
    * @openapi

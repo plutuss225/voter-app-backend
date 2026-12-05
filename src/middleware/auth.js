@@ -5,6 +5,7 @@ import {
   fieldExecutiveRepository,
   toPublicFieldExecutive,
 } from '../repositories/fieldExecutive.repository.js';
+import { voterRepository } from '../repositories/voter.repository.js';
 
 function decodeBearerToken(req, res, allowedTypes) {
   const authHeader = req.get('authorization') ?? '';
@@ -31,7 +32,21 @@ function decodeBearerToken(req, res, allowedTypes) {
   return payload;
 }
 
-async function resolveActor(payload, { adminRepo, fieldExecRepo }, res) {
+async function resolveActor(payload, { adminRepo, fieldExecRepo, voterRepo }, res) {
+  if (payload.type === 'voter') {
+    const voter = await voterRepo.findVoterById(Number(payload.sub));
+    if (!voter) {
+      res.status(401).json({ error: 'Voter account not found' });
+      return null;
+    }
+    return {
+      type: 'voter',
+      user: voter,
+      partyId: voter.partyId ?? null,
+      partyCode: voter.partyCode ?? null,
+    };
+  }
+
   if (payload.type === 'admin') {
     const admin = await adminRepo.findById(Number(payload.sub));
     if (!admin) {
@@ -151,7 +166,22 @@ export function createOptionalAuthenticateActor(
   };
 }
 
+export function createAuthenticateVoter(voterRepo = voterRepository) {
+  return async function authenticateVoter(req, res, next) {
+    const payload = decodeBearerToken(req, res, ['voter']);
+    if (!payload) return undefined;
+
+    const actor = await resolveActor(payload, { voterRepo }, res);
+    if (!actor) return undefined;
+
+    req.voter = actor.user;
+    req.actor = actor;
+    return next();
+  };
+}
+
 export const authenticateAdmin = createAuthenticateAdmin();
 export const authenticateFieldExecutive = createAuthenticateFieldExecutive();
+export const authenticateVoter = createAuthenticateVoter();
 export const authenticateActor = createAuthenticateActor();
 export const optionalAuthenticateActor = createOptionalAuthenticateActor();

@@ -671,6 +671,10 @@ function createInMemoryRepos() {
     async findVoterById(id) {
       return voters.find((v) => v.id === id) ?? null;
     },
+    async findVoterByEpic(epicNumber) {
+      const norm = typeof epicNumber === 'string' ? epicNumber.trim().toUpperCase() : '';
+      return voters.find((v) => v.epicNumber === norm) ?? null;
+    },
     async updateColorStatus(
       id,
       { colorCode, status, isVisited, visitedByExecutiveId, applyToFamily = false }
@@ -893,7 +897,22 @@ let baseUrl;
 describe('Party -> Wards -> Families & Voters API', () => {
   before(async () => {
     const { adminRepo, voterRepo, fieldExecRepo } = createInMemoryRepos();
-    const app = createApp({ adminRepo, voterRepo, fieldExecRepo });
+    const eventRepo = {
+      async findById(id) {
+        if (id === 1) return { id: 1, partyCode: 'PTY-DL-01', eventName: 'Sabha', place: 'Hall', location: 'Ward 24' };
+        return null;
+      },
+      async listPaginated({ page = 1, limit = 10 } = {}) {
+        return { data: [], pagination: { page, limit, total: 0, totalPages: 1 } };
+      },
+      async findImageById() {
+        return null;
+      },
+      async markEventVisited(eventId, voterId) {
+        return { eventId, voterId, isVisited: true, visitedAt: new Date().toISOString() };
+      },
+    };
+    const app = createApp({ adminRepo, voterRepo, fieldExecRepo, eventRepo });
 
     await new Promise((resolve) => {
       server = app.listen(0, () => {
@@ -1770,6 +1789,46 @@ describe('Party -> Wards -> Families & Voters API', () => {
       headers: authHeaders,
     });
     assert.equal(votersCheckRes.status, 200);
+
+    // Voter login using voterId (EPIC number or numeric ID)
+    const badVoterLoginRes = await fetch(`${baseUrl}/api/voters/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ voterId: 'INVALID999' }),
+    });
+    assert.equal(badVoterLoginRes.status, 401);
+
+    const voterLoginRes = await fetch(`${baseUrl}/api/voters/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ voterId: 'DLX2400101' }),
+    });
+    assert.equal(voterLoginRes.status, 200);
+    const voterLoginBody = await voterLoginRes.json();
+    assert.ok(voterLoginBody.token);
+    assert.equal(voterLoginBody.voter.epicNumber, 'DLX2400101');
+
+    const voterMeRes = await fetch(`${baseUrl}/api/voters/me`, {
+      headers: { Authorization: `Bearer ${voterLoginBody.token}` },
+    });
+    assert.equal(voterMeRes.status, 200);
+    assert.equal((await voterMeRes.json()).voter.epicNumber, 'DLX2400101');
+
+    const voterEventsRes = await fetch(`${baseUrl}/api/voters/events`, {
+      headers: { Authorization: `Bearer ${voterLoginBody.token}` },
+    });
+    assert.equal(voterEventsRes.status, 200);
+    const voterEventsBody = await voterEventsRes.json();
+    assert.ok(Array.isArray(voterEventsBody.data));
+
+    const visitEventRes = await fetch(`${baseUrl}/api/voters/events/1/visit`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${voterLoginBody.token}` },
+    });
+    assert.equal(visitEventRes.status, 200);
+    const visitEventBody = await visitEventRes.json();
+    assert.equal(visitEventBody.eventId, 1);
+    assert.equal(visitEventBody.isVisited, true);
     const votersCheck = await votersCheckRes.json();
     assert.equal('hasVoted' in votersCheck.data[0], false);
 
