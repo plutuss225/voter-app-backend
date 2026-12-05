@@ -6,6 +6,7 @@ import {
   resolveVoterColorStatus,
 } from '../constants/voterStatus.js';
 import { expandBilingualSearchTerms } from '../utils/transliterate.js';
+import { escapeLikePattern } from '../utils/partyScope.js';
 
 export function normalizeWardNo(wardNo) {
   if (typeof wardNo !== 'string' && typeof wardNo !== 'number') return '';
@@ -872,8 +873,16 @@ export const voterRepository = {
       params.push(isVip ? 1 : 0);
     }
     if (area) {
-      conditions.push('v.area LIKE ?');
-      params.push(`%${escapeLikePattern(area.trim())}%`);
+      const areaTerms = expandBilingualSearchTerms(area.trim());
+      if (areaTerms.length === 1) {
+        conditions.push('v.area LIKE ?');
+        params.push(`%${escapeLikePattern(areaTerms[0])}%`);
+      } else if (areaTerms.length > 1) {
+        conditions.push(`(${areaTerms.map(() => 'v.area LIKE ?').join(' OR ')})`);
+        for (const t of areaTerms) {
+          params.push(`%${escapeLikePattern(t)}%`);
+        }
+      }
     }
 
     const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
