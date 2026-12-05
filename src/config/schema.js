@@ -201,6 +201,7 @@ export async function initDatabaseSchema() {
       id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
       party_id INT UNSIGNED NULL,
       ward_id INT UNSIGNED NULL,
+      area VARCHAR(150) NULL,
       family_id INT UNSIGNED NOT NULL,
       epic_number VARCHAR(20) NOT NULL UNIQUE,
       full_name VARCHAR(150) NOT NULL,
@@ -246,6 +247,8 @@ export async function initDatabaseSchema() {
 
   await ensureColumnExists('voters', 'party_id', 'INT UNSIGNED NULL AFTER id');
   await ensureColumnExists('voters', 'ward_id', 'INT UNSIGNED NULL AFTER party_id');
+  await ensureColumnExists('voters', 'area', 'VARCHAR(150) NULL AFTER ward_id');
+  await ensureIndexExists('voters', 'idx_voters_area', 'INDEX idx_voters_area (area)');
   await ensureColumnExists(
     'voters',
     'color_code',

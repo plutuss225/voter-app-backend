@@ -188,6 +188,7 @@ export function toPublicVoter(row) {
     wardId: row.ward_id ?? null,
     wardNo: row.ward_no ?? null,
     wardName: row.ward_name ?? null,
+    area: row.area ?? null,
     familyId: row.family_id,
     epicNumber: row.epic_number,
     fullName: row.full_name,
@@ -472,6 +473,10 @@ export const voterRepository = {
     const wardIds = wardRows.map((row) => row.id);
     const voterConditions = ['w.id IN (?)'];
     const voterParams = [wardIds];
+    if (filters.area) {
+      conditions.push('v.area = ?');
+      params.push(filters.area);
+    }
     if (filters.colorCode) {
       voterConditions.push('v.color_code = ?');
       voterParams.push(filters.colorCode);
@@ -791,6 +796,7 @@ export const voterRepository = {
     colorCode,
     status,
     isVip,
+    area,
   } = {}) {
     const conditions = [];
     const params = [];
@@ -865,6 +871,10 @@ export const voterRepository = {
       conditions.push('v.is_vip = ?');
       params.push(isVip ? 1 : 0);
     }
+    if (area) {
+      conditions.push('v.area = ?');
+      params.push(area);
+    }
 
     const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
     const baseSql = `
@@ -913,6 +923,33 @@ export const voterRepository = {
     };
   },
 
+  async listExecutiveAreas({ partyCode, wardName, wardNo } = {}) {
+    const { normalizedParty, matchedWards } = await this.resolvePartyWardsFilter({
+      partyCode,
+      wardName,
+      wardNo,
+    });
+    const conditions = ["v.area IS NOT NULL AND TRIM(v.area) <> ''"];
+    const params = [];
+    if (normalizedParty) {
+      conditions.push('p.party_code = ?');
+      params.push(normalizedParty);
+    }
+    if (matchedWards.length > 0 && (wardName || wardNo)) {
+      conditions.push(`v.ward_id IN (${matchedWards.map(() => '?').join(', ')})`);
+      params.push(...matchedWards.map((w) => w.id));
+    }
+    const [rows] = await pool.query(
+      `SELECT DISTINCT v.area
+       FROM voters v
+       LEFT JOIN parties p ON p.id = v.party_id
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY v.area ASC`,
+      params
+    );
+    return rows.map((r) => r.area);
+  },
+
   async listExecutiveVotersScroll({
     partyCode,
     wardName,
@@ -921,6 +958,7 @@ export const voterRepository = {
     colorCode,
     status,
     isVip,
+    area,
     page,
     offset,
     limit,
@@ -982,6 +1020,7 @@ export const voterRepository = {
       colorCode,
       status,
       isVip,
+      area,
     });
 
     const [countRows] = await pool.query(`SELECT COUNT(*) AS total ${baseSql}`, baseParams);

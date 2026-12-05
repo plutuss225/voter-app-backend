@@ -579,6 +579,7 @@ export function createVotersRouter(
       wardNo: typeof wardParam === 'string' ? wardParam.trim() : undefined,
       colorCode: filters.colorCode,
       status: filters.status,
+      area: typeof req.query.area === 'string' && req.query.area.trim() ? req.query.area.trim() : undefined,
       page: pagination.page,
       limit: pagination.limit,
     });
