@@ -110,13 +110,17 @@ export function createFieldExecutiveRouter(
    *       409:
    *         description: Email or phone already registered
    */
-  router.post('/signup', authLimiter, authenticateAdmin, async (req, res) => {
+  router.post('/signup', authLimiter, async (req, res) => {
     const body = req.body ?? {};
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     const phone = normalizePhone(body.phone ?? body.phoneNo);
     const email = normalizeEmail(body.email ?? body.emailId);
     const password = body.password;
-    const partyCode = resolveScopedPartyCode(req, res, body.partyCode);
+    const partyCode = req.admin
+      ? resolveScopedPartyCode(req, res, body.partyCode)
+      : typeof body.partyCode === 'string'
+        ? body.partyCode.trim()
+        : '';
     if (partyCode === null) return undefined;
 
     if (!name) {
