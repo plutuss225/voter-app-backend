@@ -17,7 +17,7 @@ import { createApiRateLimiter } from './middleware/rateLimiter.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { languageMiddleware } from './utils/i18n.js';
 
-export function createApp({ adminRepo, voterRepo, fieldExecRepo, boothRepo, rateLimit } = {}) {
+export function createApp({ adminRepo, voterRepo, fieldExecRepo, boothRepo, eventRepo, rateLimit } = {}) {
   const app = express();
   const isProduction = env.nodeEnv === 'production';
 
@@ -78,13 +78,13 @@ export function createApp({ adminRepo, voterRepo, fieldExecRepo, boothRepo, rate
   app.use('/api', createApiRateLimiter(rateLimit?.apiMax, rateLimit?.windowMs));
   app.use('/api', languageMiddleware);
   app.use('/api/health', healthRouter);
-  app.use('/api/admin', createAdminRouter(adminRepo, voterRepo, fieldExecRepo, rateLimit));
+  app.use('/api/admin', createAdminRouter(adminRepo, voterRepo, fieldExecRepo, rateLimit, eventRepo));
   app.use('/api/field-executives', createFieldExecutiveRouter(fieldExecRepo, voterRepo, adminRepo, rateLimit));
   app.use('/api/parties', createPartiesRouter(voterRepo, adminRepo, fieldExecRepo));
   app.use('/api/booths', createBoothsRouter(boothRepo, adminRepo, fieldExecRepo));
   app.use('/api/wards', createWardsRouter(voterRepo, adminRepo, fieldExecRepo));
   app.use('/api/families', createFamiliesRouter(voterRepo, adminRepo, fieldExecRepo));
-  app.use('/api/voters', createVotersRouter(voterRepo, adminRepo, fieldExecRepo));
+  app.use('/api/voters', createVotersRouter(voterRepo, adminRepo, fieldExecRepo, eventRepo));
   app.use('/api/events', createEventsRouter(adminRepo, fieldExecRepo));
   app.use('/api/polls', createPollsRouter(adminRepo, fieldExecRepo));
 

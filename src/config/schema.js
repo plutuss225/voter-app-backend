@@ -293,4 +293,48 @@ export async function initDatabaseSchema() {
     'idx_voters_visited_by_executive_id',
     'INDEX idx_voters_visited_by_executive_id (visited_by_executive_id)'
   );
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS events (
+      id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      party_id INT UNSIGNED NULL,
+      created_by_admin_id INT UNSIGNED NULL,
+      event_name VARCHAR(200) NOT NULL,
+      place VARCHAR(200) NOT NULL,
+      location VARCHAR(255) NOT NULL,
+      event_date DATETIME NULL,
+      description TEXT NULL,
+      image_data LONGBLOB NULL,
+      image_mime_type VARCHAR(100) NULL,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      INDEX idx_events_party_id (party_id),
+      CONSTRAINT fk_events_party
+        FOREIGN KEY (party_id) REFERENCES parties(id)
+        ON DELETE CASCADE,
+      CONSTRAINT fk_events_admin
+        FOREIGN KEY (created_by_admin_id) REFERENCES admins(id)
+        ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await ensureColumnExists('events', 'image_data', 'LONGBLOB NULL AFTER description');
+  await ensureColumnExists('events', 'image_mime_type', 'VARCHAR(100) NULL AFTER image_data');
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS event_visits (
+      id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      event_id INT UNSIGNED NOT NULL,
+      voter_id INT UNSIGNED NOT NULL,
+      visited_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE KEY uq_event_voter_visit (event_id, voter_id),
+      INDEX idx_event_visits_voter_id (voter_id),
+      CONSTRAINT fk_event_visits_event
+        FOREIGN KEY (event_id) REFERENCES events(id)
+        ON DELETE CASCADE,
+      CONSTRAINT fk_event_visits_voter
+        FOREIGN KEY (voter_id) REFERENCES voters(id)
+        ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
 }
