@@ -1167,6 +1167,39 @@ export function createAdminRouter(
     return res.json({ message: 'Event deleted successfully', id: eventId });
   });
 
+  /**
+   * @openapi
+   * /api/admin/mismatch-records:
+   *   get:
+   *     summary: Get voter data mismatch records submitted by field executives
+   *     tags: [Admin]
+   *     security:
+   *       - BearerAuth: []
+   */
+  router.get('/mismatch-records', authenticateAdmin, async (req, res) => {
+    const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
+    if (partyCode === null) return undefined;
+
+    const pagination = parsePaginationParams(req, res);
+    if (!pagination) return undefined;
+
+    let voterId;
+    if (req.query.voterId !== undefined) {
+      voterId = parsePositiveInt(req.query.voterId);
+      if (!voterId) {
+        return res.status(400).json({ error: 'voterId must be a positive integer' });
+      }
+    }
+
+    const result = await voterRepo.listMismatchRecordsPaginated({
+      partyCode,
+      voterId,
+      search: typeof req.query.search === 'string' ? req.query.search.trim() : undefined,
+      ...pagination,
+    });
+    return res.json(result);
+  });
+
   return router;
 }
 
