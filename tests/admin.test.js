@@ -18,6 +18,9 @@ function createInMemoryRepos() {
       const normalized = String(code ?? '').trim().toUpperCase();
       return parties.find((p) => p.partyCode === normalized) ?? null;
     },
+    async listMismatchRecordsPaginated({ page = 1, limit = 10 } = {}) {
+      return { data: [], pagination: { page, limit, total: 0, totalPages: 1 } };
+    },
   };
 
   const adminRepo = {
@@ -351,6 +354,12 @@ describe('Admin Authentication API', () => {
     });
     assert.equal(freqRes.status, 200);
     assert.ok(Array.isArray((await freqRes.json()).data));
+
+    const mismatchAdminRes = await fetch(`${baseUrl}/api/admin/mismatch-records`, {
+      headers: { Authorization: `Bearer ${loginBody.token}` },
+    });
+    assert.equal(mismatchAdminRes.status, 200);
+    assert.ok(Array.isArray((await mismatchAdminRes.json()).data));
 
     const patchEventRes = await fetch(`${baseUrl}/api/admin/events/${createdEvent.id}`, {
       method: 'PATCH',

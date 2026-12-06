@@ -1205,6 +1205,84 @@ export const voterRepository = {
     }));
   },
 
+  async listMismatchRecordsPaginated({ partyCode, voterId, search, page = 1, limit = 10 } = {}) {
+    const conditions = [];
+    const params = [];
+
+    const normalizedParty = normalizePartyCode(partyCode);
+    if (normalizedParty) {
+      conditions.push('p.party_code = ?');
+      params.push(normalizedParty);
+    }
+    if (voterId !== undefined) {
+      conditions.push('m.voter_id = ?');
+      params.push(voterId);
+    }
+    if (search) {
+      const term = `%${escapeLikePattern(search)}%`;
+      conditions.push(
+        '(v.epic_number LIKE ? OR v.full_name LIKE ? OR COALESCE(m.mobile_no, \'\') LIKE ? OR COALESCE(m.society, \'\') LIKE ? OR COALESCE(m.new_address, \'\') LIKE ?)'
+      );
+      params.push(term, term, term, term, term);
+    }
+
+    const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const offset = (page - 1) * limit;
+
+    const [countRows] = await pool.query(
+      `SELECT COUNT(*) AS total
+       FROM voter_mismatch_records m
+       INNER JOIN voters v ON v.id = m.voter_id
+       LEFT JOIN parties p ON p.id = m.party_id
+       ${whereClause}`,
+      params
+    );
+    const total = Number(countRows[0]?.total ?? 0);
+
+    const [rows] = await pool.query(
+      `SELECT m.*, p.party_code, v.epic_number, v.full_name AS voter_name,
+              fe.name AS executive_name, fe.phone AS executive_phone
+       FROM voter_mismatch_records m
+       INNER JOIN voters v ON v.id = m.voter_id
+       LEFT JOIN parties p ON p.id = m.party_id
+       LEFT JOIN field_executives fe ON fe.id = m.executive_id
+       ${whereClause}
+       ORDER BY m.id DESC
+       LIMIT ? OFFSET ?`,
+      [...params, limit, offset]
+    );
+
+    const data = rows.map((r) => ({
+      id: r.id,
+      partyId: r.party_id ?? null,
+      partyCode: r.party_code ?? null,
+      voterId: r.voter_id,
+      epicNumber: r.epic_number,
+      voterName: r.voter_name,
+      executiveId: r.executive_id ?? null,
+      executiveName: r.executive_name ?? null,
+      executivePhone: r.executive_phone ?? null,
+      mobileNo: r.mobile_no ?? null,
+      whatsappNo: r.whatsapp_no ?? null,
+      position: r.position ?? null,
+      newAddress: r.new_address ?? null,
+      society: r.society ?? null,
+      flatNo: r.flat_no ?? null,
+      email: r.email ?? null,
+      dob: r.dob instanceof Date ? r.dob.toISOString().slice(0, 10) : (r.dob ?? null),
+      moreInfo1: r.more_info_1 ?? null,
+      moreInfo2: r.more_info_2 ?? null,
+      moreInfo3: r.more_info_3 ?? null,
+      createdAt: r.created_at ?? null,
+      updatedAt: r.updated_at ?? null,
+    }));
+
+    return {
+      data,
+      pagination: buildPaginationMeta(page, limit, total),
+    };
+  },
+
   async updateColorStatus(
     id,
     { colorCode, status, isVisited, visitedByExecutiveId, applyToFamily = false }
