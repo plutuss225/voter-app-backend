@@ -340,4 +340,37 @@ export async function initDatabaseSchema() {
         ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS voter_mismatch_records (
+      id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      party_id INT UNSIGNED NULL,
+      voter_id INT UNSIGNED NOT NULL,
+      executive_id INT UNSIGNED NULL,
+      mobile_no VARCHAR(20) NULL,
+      whatsapp_no VARCHAR(20) NULL,
+      position VARCHAR(120) NULL,
+      new_address VARCHAR(255) NULL,
+      society VARCHAR(150) NULL,
+      flat_no VARCHAR(50) NULL,
+      email VARCHAR(255) NULL,
+      dob DATE NULL,
+      more_info_1 VARCHAR(255) NULL,
+      more_info_2 VARCHAR(255) NULL,
+      more_info_3 VARCHAR(255) NULL,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      INDEX idx_mismatch_voter_id (voter_id),
+      INDEX idx_mismatch_party_id (party_id),
+      CONSTRAINT fk_mismatch_voter
+        FOREIGN KEY (voter_id) REFERENCES voters(id)
+        ON DELETE CASCADE,
+      CONSTRAINT fk_mismatch_executive
+        FOREIGN KEY (executive_id) REFERENCES field_executives(id)
+        ON DELETE SET NULL,
+      CONSTRAINT fk_mismatch_party
+        FOREIGN KEY (party_id) REFERENCES parties(id)
+        ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
 }

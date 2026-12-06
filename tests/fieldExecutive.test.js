@@ -239,6 +239,12 @@ function createInMemoryRepos() {
       voter.isDead = voter.voterCondition === 'dead';
       return this.findVoterWithFamilyById(id);
     },
+    async createMismatchRecord(payload) {
+      return { id: 1, ...payload, createdAt: new Date().toISOString() };
+    },
+    async listMismatchRecordsByVoterId(voterId) {
+      return [{ id: 1, voterId }];
+    },
     async getExecutiveWardStats({ partyCode, wardName, wardNo } = {}) {
       const normalizedParty = normalizePartyCode(partyCode);
       const party = parties.find((p) => p.partyCode === normalizedParty);
@@ -952,6 +958,32 @@ describe('Field Executive Signup & Signin API', () => {
     const mrVoterBody = await mrVoterRes.json();
     assert.equal(mrVoterBody.colorLabel, 'निळा');
     assert.equal(mrVoterBody.statusLabel, 'निळा');
+
+    // Data mismatch record creation & retrieval
+    const mismatchRes = await fetch(`${baseUrl}/api/field-executives/voters/${ownVoter.id}/mismatch`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        mobileNo: '9876543210',
+        whatsappNo: '9876543210',
+        position: 'Secretary',
+        newAddress: 'Plot 12, Nigdi',
+        society: 'Gokul Dham',
+        flatNo: 'B-202',
+        email: 'voter@example.com',
+        dob: '1990-05-15',
+        moreInfo1: 'Info 1',
+        moreInfo2: 'Info 2',
+        moreInfo3: 'Info 3',
+      }),
+    });
+    assert.equal(mismatchRes.status, 201);
+    const mismatchBody = await mismatchRes.json();
+    assert.equal(mismatchBody.society, 'Gokul Dham');
+    assert.equal(mismatchBody.flatNo, 'B-202');
     const siblingBody = await siblingRes.json();
     assert.equal(siblingBody.colorCode, 'blue');
     assert.equal(siblingBody.status, 'blue');

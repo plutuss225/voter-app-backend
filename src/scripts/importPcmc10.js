@@ -81,14 +81,15 @@ try {
   );
   const wardId = wardRes.insertId;
 
-  // Group families by PART_NO + HOUSE_NO
+  // Group families by surname (LAST_NAME_EN) + address (HOUSE_NO + ADDRESS_EN)
   const familyMap = new Map();
   let famSeq = 1;
   for (const row of rows) {
+    const surname = String(row.LAST_NAME_EN || '').trim().toUpperCase() || 'UNKNOWN';
     const partNo = String(row.PART_NO || '1').trim().slice(0, 20);
     const houseNo = String(row.HOUSE_NO || 'N/A').trim().slice(0, 50) || 'N/A';
     const addressLine = String(row.ADDRESS_EN || 'Prabhag 10, Pimpri-Chinchwad').trim().slice(0, 255) || 'Prabhag 10';
-    const key = `${partNo}::${houseNo}`;
+    const key = `${surname}::${houseNo.toUpperCase()}::${addressLine.toUpperCase()}`;
     if (!familyMap.has(key)) {
       const fullName = [row.FRST_NAME_EN, row.MIDDLE_NAME_EN, row.LAST_NAME_EN]
         .map((s) => String(s ?? '').trim())
@@ -152,9 +153,11 @@ try {
       const row = chunk[j];
       const epic = String(row.EPIC_NO ?? '').trim().toUpperCase().slice(0, 20);
       if (!epic) continue;
+      const surname = String(row.LAST_NAME_EN || '').trim().toUpperCase() || 'UNKNOWN';
       const partNo = String(row.PART_NO || '1').trim().slice(0, 20);
       const houseNo = String(row.HOUSE_NO || 'N/A').trim().slice(0, 50) || 'N/A';
-      const fam = familyMap.get(`${partNo}::${houseNo}`);
+      const addressLine = String(row.ADDRESS_EN || 'Prabhag 10, Pimpri-Chinchwad').trim().slice(0, 255) || 'Prabhag 10';
+      const fam = familyMap.get(`${surname}::${houseNo.toUpperCase()}::${addressLine.toUpperCase()}`);
       const familyId = familyIdByCode.get(fam.familyCode);
       const fullName = [row.FRST_NAME_EN, row.MIDDLE_NAME_EN, row.LAST_NAME_EN]
         .map((s) => String(s ?? '').trim())

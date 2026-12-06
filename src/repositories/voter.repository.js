@@ -1116,6 +1116,95 @@ export const voterRepository = {
     return this.findVoterWithFamilyById(id);
   },
 
+  async createMismatchRecord({
+    partyId = null,
+    voterId,
+    executiveId = null,
+    mobileNo = null,
+    whatsappNo = null,
+    position = null,
+    newAddress = null,
+    society = null,
+    flatNo = null,
+    email = null,
+    dob = null,
+    moreInfo1 = null,
+    moreInfo2 = null,
+    moreInfo3 = null,
+  }) {
+    const [result] = await pool.query(
+      `INSERT INTO voter_mismatch_records (
+        party_id, voter_id, executive_id, mobile_no, whatsapp_no, position,
+        new_address, society, flat_no, email, dob, more_info_1, more_info_2, more_info_3
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        partyId,
+        voterId,
+        executiveId,
+        mobileNo,
+        whatsappNo,
+        position,
+        newAddress,
+        society,
+        flatNo,
+        email,
+        dob,
+        moreInfo1,
+        moreInfo2,
+        moreInfo3,
+      ]
+    );
+    const [rows] = await pool.query('SELECT * FROM voter_mismatch_records WHERE id = ? LIMIT 1', [
+      result.insertId,
+    ]);
+    const r = rows[0];
+    return {
+      id: r.id,
+      partyId: r.party_id ?? null,
+      voterId: r.voter_id,
+      executiveId: r.executive_id ?? null,
+      mobileNo: r.mobile_no ?? null,
+      whatsappNo: r.whatsapp_no ?? null,
+      position: r.position ?? null,
+      newAddress: r.new_address ?? null,
+      society: r.society ?? null,
+      flatNo: r.flat_no ?? null,
+      email: r.email ?? null,
+      dob: r.dob instanceof Date ? r.dob.toISOString().slice(0, 10) : (r.dob ?? null),
+      moreInfo1: r.more_info_1 ?? null,
+      moreInfo2: r.more_info_2 ?? null,
+      moreInfo3: r.more_info_3 ?? null,
+      createdAt: r.created_at ?? null,
+      updatedAt: r.updated_at ?? null,
+    };
+  },
+
+  async listMismatchRecordsByVoterId(voterId) {
+    const [rows] = await pool.query(
+      'SELECT * FROM voter_mismatch_records WHERE voter_id = ? ORDER BY id DESC',
+      [voterId]
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      partyId: r.party_id ?? null,
+      voterId: r.voter_id,
+      executiveId: r.executive_id ?? null,
+      mobileNo: r.mobile_no ?? null,
+      whatsappNo: r.whatsapp_no ?? null,
+      position: r.position ?? null,
+      newAddress: r.new_address ?? null,
+      society: r.society ?? null,
+      flatNo: r.flat_no ?? null,
+      email: r.email ?? null,
+      dob: r.dob instanceof Date ? r.dob.toISOString().slice(0, 10) : (r.dob ?? null),
+      moreInfo1: r.more_info_1 ?? null,
+      moreInfo2: r.more_info_2 ?? null,
+      moreInfo3: r.more_info_3 ?? null,
+      createdAt: r.created_at ?? null,
+      updatedAt: r.updated_at ?? null,
+    }));
+  },
+
   async updateColorStatus(
     id,
     { colorCode, status, isVisited, visitedByExecutiveId, applyToFamily = false }

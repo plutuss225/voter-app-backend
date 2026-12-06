@@ -727,6 +727,70 @@ export function createFieldExecutiveRouter(
     return res.json(updated);
   });
 
+  /**
+   * @openapi
+   * /api/field-executives/voters/{id}/mismatch:
+   *   post:
+   *     summary: Add a data mismatch record for a voter (Field Executive only)
+   *     tags: [Field Executives]
+   *     security:
+   *       - BearerAuth: []
+   */
+  router.post('/voters/:id/mismatch', authenticateFieldExecutive, async (req, res) => {
+    const voterId = parsePositiveInt(req.params.id);
+    if (!voterId) {
+      return res.status(400).json({ error: 'Valid numeric voter ID is required' });
+    }
+
+    const existing = await voterRepo.findVoterById(voterId);
+    if (!existing) {
+      return res.status(404).json({ error: 'Voter not found' });
+    }
+    if (!ensureResourceMatchesActorParty(req, res, existing.partyCode)) {
+      return undefined;
+    }
+
+    const body = req.body ?? {};
+    const strOrNull = (val) => (typeof val === 'string' && val.trim() ? val.trim() : null);
+
+    const record = await voterRepo.createMismatchRecord({
+      partyId: existing.partyId ?? req.fieldExecutive.partyId ?? null,
+      voterId,
+      executiveId: req.fieldExecutive.id,
+      mobileNo: strOrNull(body.mobileNo ?? body.mobile_no),
+      whatsappNo: strOrNull(body.whatsappNo ?? body.whatsapp_no),
+      position: strOrNull(body.position),
+      newAddress: strOrNull(body.newAddress ?? body.new_address),
+      society: strOrNull(body.society ?? body.socity),
+      flatNo: strOrNull(body.flatNo ?? body.flat_no),
+      email: strOrNull(body.email),
+      dob: strOrNull(body.dob ?? body.DOB),
+      moreInfo1: strOrNull(body.moreInfo1 ?? body['moreInfo-1'] ?? body.more_info_1),
+      moreInfo2: strOrNull(body.moreInfo2 ?? body['moreInfo-2'] ?? body.more_info_2),
+      moreInfo3: strOrNull(body.moreInfo3 ?? body['moreInfo-3'] ?? body.more_info_3),
+    });
+
+    return res.status(201).json(record);
+  });
+
+  router.get('/voters/:id/mismatch', authenticateFieldExecutive, async (req, res) => {
+    const voterId = parsePositiveInt(req.params.id);
+    if (!voterId) {
+      return res.status(400).json({ error: 'Valid numeric voter ID is required' });
+    }
+
+    const existing = await voterRepo.findVoterById(voterId);
+    if (!existing) {
+      return res.status(404).json({ error: 'Voter not found' });
+    }
+    if (!ensureResourceMatchesActorParty(req, res, existing.partyCode)) {
+      return undefined;
+    }
+
+    const records = await voterRepo.listMismatchRecordsByVoterId(voterId);
+    return res.json({ data: records });
+  });
+
   function parseExecutiveWardFilter(req) {
     const wardName =
       typeof req.query.wardName === 'string' && req.query.wardName.trim()
