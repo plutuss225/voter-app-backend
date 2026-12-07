@@ -1,6 +1,10 @@
 import { pool } from '../config/db.js';
 import { escapeLikePattern } from '../utils/partyScope.js';
-import { buildPaginationMeta, normalizePartyCode } from './voter.repository.js';
+import {
+  buildPaginationMeta,
+  normalizePartyCode,
+  recordVoterEventVisitOnConnection,
+} from './voter.repository.js';
 
 function formatIndianDateTime(value) {
   if (!value) return null;
@@ -56,6 +60,72 @@ export const eventRepository = {
   async findById(id) {
     const [rows] = await pool.query(`${BASE_SELECT} WHERE e.id = ? LIMIT 1`, [id]);
     return toPublicEvent(rows[0] ?? null);
+  },
+
+  async listEventNames({ partyCode, search } = {}) {
+    const conditions = [];
+    const params = [];
+
+    const normalizedParty = normalizePartyCode(partyCode);
+    if (normalizedParty) {
+      conditions.push('p.party_code = ?');
+      params.push(normalizedParty);
+    }
+    if (search) {
+      const term = `%${escapeLikePattern(search)}%`;
+      conditions.push('e.event_name LIKE ?');
+      params.push(term);
+    }
+
+    const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const [rows] = await pool.query(
+      `SELECT e.id, e.event_name
+       FROM events e
+       LEFT JOIN parties p ON p.id = e.party_id
+       ${whereClause}
+       ORDER BY COALESCE(e.event_date, e.created_at) DESC, e.id DESC`,
+      params
+    );
+
+    return rows.map((r) => ({
+      id: r.id,
+      eventName: r.event_name,
+    }));
+  },
+
+  async listVisitedEventsByVoterId(voterId, visitedEventIds = []) {
+    const extraIds = Array.isArray(visitedEventIds)
+      ? visitedEventIds.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+      : [];
+
+    const whereClause =
+      extraIds.length > 0
+        ? `WHERE ev.voter_id = ? OR e.id IN (${extraIds.map(() => '?').join(', ')})`
+        : 'WHERE ev.voter_id = ?';
+    const params = extraIds.length > 0 ? [voterId, voterId, ...extraIds] : [voterId, voterId];
+
+    const [rows] = await pool.query(
+      `SELECT e.id, e.party_id, p.party_code, e.event_name, e.place, e.location,
+              e.event_date, e.description, ev.visited_at
+       FROM events e
+       LEFT JOIN parties p ON p.id = e.party_id
+       LEFT JOIN event_visits ev ON ev.event_id = e.id AND ev.voter_id = ?
+       ${whereClause}
+       ORDER BY COALESCE(ev.visited_at, e.event_date, e.created_at) DESC, e.id DESC`,
+      params
+    );
+
+    return rows.map((r) => ({
+      id: r.id,
+      partyId: r.party_id ?? null,
+      partyCode: r.party_code ?? null,
+      eventName: r.event_name,
+      place: r.place,
+      location: r.location,
+      eventDate: r.event_date ? formatIndianDateTime(r.event_date) : null,
+      description: r.description ?? null,
+      visitedAt: r.visited_at ? formatIndianDateTime(r.visited_at) : null,
+    }));
   },
 
   async findImageById(id) {
@@ -132,12 +202,19 @@ export const eventRepository = {
   },
 
   async markEventVisited(eventId, voterId) {
-    await pool.query(
-      `INSERT INTO event_visits (event_id, voter_id)
-       VALUES (?, ?)
-       ON DUPLICATE KEY UPDATE visited_at = visited_at`,
-      [eventId, voterId]
-    );
+    const connection = await pool.getConnection();
+    let recorded;
+    try {
+      await connection.beginTransaction();
+      recorded = await recordVoterEventVisitOnConnection(connection, { voterId, eventId });
+      await connection.commit();
+    } catch (err) {
+      await connection.rollback();
+      throw err;
+    } finally {
+      connection.release();
+    }
+
     const [rows] = await pool.query(
       'SELECT event_id, voter_id, visited_at FROM event_visits WHERE event_id = ? AND voter_id = ? LIMIT 1',
       [eventId, voterId]
@@ -148,6 +225,8 @@ export const eventRepository = {
       voterId: Number(row?.voter_id ?? voterId),
       isVisited: true,
       visitedAt: row?.visited_at ?? new Date().toISOString(),
+      event_visit_count: recorded?.event_visit_count ?? 1,
+      visited_event_ids: recorded?.visited_event_ids ?? [Number(eventId)],
     };
   },
 

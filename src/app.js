@@ -79,7 +79,9 @@ export function createApp({ adminRepo, voterRepo, fieldExecRepo, boothRepo, even
   app.use('/api', languageMiddleware);
   app.use('/api/health', healthRouter);
   app.use('/api/admin', createAdminRouter(adminRepo, voterRepo, fieldExecRepo, rateLimit, eventRepo));
-  app.use('/api/field-executives', createFieldExecutiveRouter(fieldExecRepo, voterRepo, adminRepo, rateLimit));
+  const staffRouter = createFieldExecutiveRouter(fieldExecRepo, voterRepo, adminRepo, rateLimit, eventRepo);
+  app.use('/api/field-executives', staffRouter);
+  app.use('/api/staff', staffRouter);
   app.use('/api/parties', createPartiesRouter(voterRepo, adminRepo, fieldExecRepo));
   app.use('/api/booths', createBoothsRouter(boothRepo, adminRepo, fieldExecRepo));
   app.use('/api/wards', createWardsRouter(voterRepo, adminRepo, fieldExecRepo));

@@ -17,6 +17,7 @@ const options = {
     tags: [
       { name: 'Health', description: 'Service health check endpoints' },
       { name: 'Admin', description: 'Admin authentication and account management' },
+      { name: 'Staff', description: 'Staff signup, signin, roles, and party access' },
       { name: 'Field Executives', description: 'Field executive signup, signin, and party access' },
       { name: 'Parties', description: 'Party -> Ward -> Voter hierarchy endpoints' },
       { name: 'Booths', description: 'Polling booth CRUD and search/pagination endpoints' },
@@ -242,6 +243,32 @@ const options = {
             eroOfficer: { type: 'string', example: 'A. Kulkarni' },
           },
         },
+        DashboardWardVerificationChartItem: {
+          type: 'object',
+          properties: {
+            id: { type: 'integer', example: 1 },
+            wardNo: { type: 'string', example: '24' },
+            code: { type: 'string', example: 'W-24' },
+            name: { type: 'string', example: 'Shastri Nagar - Ward 24' },
+            zone: { type: 'string', enum: ['Zone A', 'Zone B', 'Zone C', 'Zone D'], example: 'Zone A' },
+            totalElectors: { type: 'integer', example: 20 },
+            verifiedRoll: { type: 'integer', example: 18 },
+            pendingBloAudit: { type: 'integer', example: 2 },
+            slaCompliance: { type: 'number', example: 90 },
+            eroOfficer: { type: 'string', example: 'A. Kulkarni' },
+          },
+        },
+        DashboardWardVerificationChartResponse: {
+          type: 'object',
+          properties: {
+            partyCode: { type: 'string', nullable: true, example: 'PTY-DL-01' },
+            totalWards: { type: 'integer', example: 2 },
+            wards: {
+              type: 'array',
+              items: { $ref: '#/components/schemas/DashboardWardVerificationChartItem' },
+            },
+          },
+        },
         VoterDistributionSegment: {
           type: 'object',
           properties: {
@@ -265,6 +292,11 @@ const options = {
             name: { type: 'string', example: 'Amit Verma' },
             phone: { type: 'string', example: '+919811234567' },
             email: { type: 'string', format: 'email', example: 'amit.fe@voterapp.com' },
+            role: {
+              type: 'string',
+              enum: ['field_executive', 'event_executive', 'pr_office_executive'],
+              example: 'field_executive',
+            },
             isActive: { type: 'boolean', example: true },
             status: { type: 'string', enum: ['active', 'inactive'], example: 'active' },
             lastLoginAt: { type: 'string', format: 'date-time', nullable: true },
@@ -330,6 +362,12 @@ const options = {
             email: { type: 'string', format: 'email', example: 'amit.fe@voterapp.com' },
             password: { type: 'string', minLength: 8, example: 'FieldPass123!' },
             partyCode: { type: 'string', example: 'PTY-DL-01' },
+            role: {
+              type: 'string',
+              enum: ['field_executive', 'event_executive', 'pr_office_executive'],
+              default: 'field_executive',
+              example: 'field_executive',
+            },
           },
         },
         FieldExecutiveSigninRequest: {
@@ -352,6 +390,11 @@ const options = {
             token: { type: 'string', example: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...' },
             tokenType: { type: 'string', example: 'Bearer' },
             expiresIn: { type: 'string', nullable: true, example: null },
+            role: {
+              type: 'string',
+              enum: ['field_executive', 'event_executive', 'pr_office_executive'],
+              example: 'field_executive',
+            },
             fieldExecutive: { $ref: '#/components/schemas/FieldExecutive' },
           },
         },
@@ -492,6 +535,18 @@ const options = {
             status: { type: 'string', example: 'pending' },
             isVisited: { type: 'boolean', example: false },
             isVip: { type: 'boolean', example: false },
+            total_pr_visit_count: { type: 'integer', example: 0 },
+            pr_visit_reasons: {
+              type: 'array',
+              items: { type: 'string' },
+              example: ['Ration card correction', 'Water supply issue'],
+            },
+            event_visit_count: { type: 'integer', example: 0 },
+            visited_event_ids: {
+              type: 'array',
+              items: { type: 'integer' },
+              example: [1, 3],
+            },
             family: { $ref: '#/components/schemas/Family' },
             createdAt: { type: 'string', format: 'date-time' },
           },
@@ -617,6 +672,7 @@ const options = {
           type: 'object',
           properties: {
             role: { type: 'string', enum: ['admin', 'field_executive'], example: 'admin' },
+            staffRole: { type: 'string', nullable: true, example: 'field_executive' },
             userId: { type: 'integer', example: 1 },
             name: { type: 'string', example: 'Super Admin' },
             email: { type: 'string', format: 'email', example: 'admin@example.com' },
@@ -629,6 +685,7 @@ const options = {
           type: 'object',
           properties: {
             role: { type: 'string', enum: ['admin', 'field_executive'], example: 'admin' },
+            staffRole: { type: 'string', nullable: true, example: 'field_executive' },
             partyCode: { type: 'string', example: 'PTY-DL-01' },
             party: { $ref: '#/components/schemas/PartyWithWards' },
             families: {

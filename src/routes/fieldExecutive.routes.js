@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
 import { adminRepository } from '../repositories/admin.repository.js';
+import { eventRepository } from '../repositories/event.repository.js';
 import {
   fieldExecutiveRepository,
   toPublicFieldExecutive,
@@ -11,6 +12,12 @@ import { normalizePartyCode, voterRepository } from '../repositories/voter.repos
 import { createAuthenticateAdmin, createAuthenticateFieldExecutive } from '../middleware/auth.js';
 import { createAuthRateLimiter } from '../middleware/rateLimiter.js';
 import { broadcastVoterUpdate } from '../utils/realtimeEvents.js';
+import {
+  DEFAULT_STAFF_ROLE,
+  STAFF_ROLES,
+  STAFF_ROLE_DEFINITIONS,
+  resolveStaffRole,
+} from '../constants/staffRoles.js';
 import { resolveVoterColorStatus } from '../constants/voterStatus.js';
 import {
   ensureResourceMatchesActorParty,
@@ -51,6 +58,7 @@ function signFieldExecutiveToken(exec) {
       partyCode: exec.partyCode ?? exec.party_code,
       email: exec.email,
       phone: exec.phone,
+      role: exec.role ?? DEFAULT_STAFF_ROLE,
       tokenVersion: Number(exec.token_version ?? exec.tokenVersion ?? 1),
       type: 'field_executive',
     },
@@ -65,7 +73,8 @@ export function createFieldExecutiveRouter(
   fieldExecRepo = fieldExecutiveRepository,
   voterRepo = voterRepository,
   adminRepo = adminRepository,
-  rateLimitConfig
+  rateLimitConfig,
+  eventRepo = eventRepository
 ) {
   const router = Router();
   const authenticateAdmin = createAuthenticateAdmin(adminRepo);
@@ -74,10 +83,57 @@ export function createFieldExecutiveRouter(
 
   /**
    * @openapi
+   * /api/staff/roles:
+   *   get:
+   *     summary: List available staff roles
+   *     tags: [Staff, Field Executives]
+   *     responses:
+   *       200:
+   *         description: Supported staff roles
+   * /api/field-executives/roles:
+   *   get:
+   *     summary: List available staff roles
+   *     tags: [Field Executives, Staff]
+   *     responses:
+   *       200:
+   *         description: Supported staff roles
+   */
+  router.get('/roles', (_req, res) => {
+    return res.json({ roles: STAFF_ROLE_DEFINITIONS });
+  });
+
+  /**
+   * @openapi
+   * /api/staff/signup:
+   *   post:
+   *     summary: Register a staff member (Admin only)
+   *     description: Registers a staff account with name, phone, email, password, partyCode, and optional role (defaults to field_executive). Restricted to authenticated admins for their scoped party.
+   *     tags: [Staff, Field Executives]
+   *     security:
+   *       - BearerAuth: []
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             $ref: '#/components/schemas/FieldExecutiveSignupRequest'
+   *     responses:
+   *       201:
+   *         description: Staff member registered
+   *       400:
+   *         description: Validation error
+   *       401:
+   *         description: Unauthorized
+   *       403:
+   *         description: Forbidden for another party
+   *       404:
+   *         description: Party not found for partyCode
+   *       409:
+   *         description: Email or phone already registered
    * /api/field-executives/signup:
    *   post:
-   *     summary: Register a field executive (Admin only)
-   *     description: Registers a field executive with name, phone, email, password, and partyCode. Restricted to authenticated admins for their scoped party.
+   *     summary: Register a field executive / staff member (Admin only)
+   *     description: Registers a staff member with name, phone, email, password, partyCode, and optional role (field_executive, event_executive, pr_office_executive). Restricted to authenticated admins for their scoped party.
    *     tags: [Field Executives]
    *     security:
    *       - BearerAuth: []
@@ -97,8 +153,10 @@ export function createFieldExecutiveRouter(
    *               properties:
    *                 message:
    *                   type: string
+   *                 role:
+   *                   type: string
    *                 fieldExecutive:
-   *                   $ref: '#/components/schemas/FieldExecutiveUser'
+   *                   $ref: '#/components/schemas/FieldExecutive'
    *       400:
    *         description: Validation error
    *       401:
@@ -116,6 +174,17 @@ export function createFieldExecutiveRouter(
     const phone = normalizePhone(body.phone ?? body.phoneNo);
     const email = normalizeEmail(body.email ?? body.emailId);
     const password = body.password;
+    const rawRole = body.role ?? body.staffRole;
+    let role = DEFAULT_STAFF_ROLE;
+    if (rawRole !== undefined && rawRole !== null && String(rawRole).trim() !== '') {
+      const resolvedRole = resolveStaffRole(rawRole);
+      if (!resolvedRole) {
+        return res.status(400).json({
+          error: `Invalid role. Allowed: ${STAFF_ROLES.join(', ')}`,
+        });
+      }
+      role = resolvedRole;
+    }
     const partyCode = req.admin
       ? resolveScopedPartyCode(req, res, body.partyCode)
       : typeof body.partyCode === 'string'
@@ -166,16 +235,42 @@ export function createFieldExecutiveRouter(
       phone,
       email,
       passwordHash,
+      role,
     });
 
     return res.status(201).json({
       message: 'Field executive registered successfully',
+      role: fieldExecutive.role,
       fieldExecutive,
     });
   });
 
   /**
    * @openapi
+   * /api/staff/signin:
+   *   post:
+   *     summary: Staff signin
+   *     description: Authenticates a staff member using phone number or email ID with password.
+   *     tags: [Staff, Field Executives]
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             $ref: '#/components/schemas/FieldExecutiveSigninRequest'
+   *     responses:
+   *       200:
+   *         description: Signin successful
+   *         content:
+   *           application/json:
+   *             schema:
+   *               $ref: '#/components/schemas/FieldExecutiveAuthResponse'
+   *       400:
+   *         description: Missing or invalid credentials payload
+   *       401:
+   *         description: Invalid credentials
+   *       403:
+   *         description: Account disabled
    * /api/field-executives/signin:
    *   post:
    *     summary: Field executive signin
@@ -254,12 +349,24 @@ export function createFieldExecutiveRouter(
       token,
       tokenType: 'Bearer',
       expiresIn: null,
+      role: publicExec.role,
       fieldExecutive: publicExec,
     });
   });
 
   /**
    * @openapi
+   * /api/staff/me:
+   *   get:
+   *     summary: Get current authenticated staff member
+   *     tags: [Staff, Field Executives]
+   *     security:
+   *       - BearerAuth: []
+   *     responses:
+   *       200:
+   *         description: Current staff profile
+   *       401:
+   *         description: Unauthorized
    * /api/field-executives/me:
    *   get:
    *     summary: Get current authenticated field executive
@@ -451,6 +558,283 @@ export function createFieldExecutiveRouter(
     return res.json(result);
   });
 
+  async function handleEventVisitUpdate(req, res, { requireEventId = false } = {}) {
+    if (req.fieldExecutive?.role !== 'event_executive') {
+      return res.status(403).json({
+        error: 'Access denied: only event_executive can update event visit count',
+      });
+    }
+
+    const rawVoterId = req.params.id ?? req.body?.voterId ?? req.body?.voter_id;
+    const voterId = parsePositiveInt(rawVoterId);
+    if (!voterId) {
+      return res.status(400).json({ error: 'Valid numeric voterId is required' });
+    }
+
+    const rawEventId = req.body?.eventId ?? req.body?.event_id;
+    let eventId = null;
+    if (rawEventId !== undefined && rawEventId !== null && String(rawEventId).trim() !== '') {
+      eventId = parsePositiveInt(rawEventId);
+      if (!eventId) {
+        return res.status(400).json({ error: 'Valid numeric eventId is required' });
+      }
+    } else if (requireEventId) {
+      return res.status(400).json({ error: 'voterId and eventId are required' });
+    }
+
+    const existing = await voterRepo.findVoterById(voterId);
+    if (!existing) {
+      return res.status(404).json({ error: 'Voter not found' });
+    }
+    if (!ensureResourceMatchesActorParty(req, res, existing.partyCode)) {
+      return undefined;
+    }
+
+    if (eventId !== null) {
+      const existingEvent = await eventRepo.findById(eventId);
+      if (!existingEvent) {
+        return res.status(404).json({ error: 'Event not found' });
+      }
+      if (!ensureResourceMatchesActorParty(req, res, existingEvent.partyCode)) {
+        return undefined;
+      }
+    }
+
+    const updated = await voterRepo.incrementEventVisitCount(voterId, eventId);
+    broadcastVoterUpdate({
+      partyCode: existing.partyCode,
+      action: 'event_visit_updated',
+      voter: updated,
+    });
+    return res.json(updated);
+  }
+
+  /**
+   * @openapi
+   * /api/staff/voters/event-visit:
+   *   post:
+   *     summary: Record a voter's event visit with voterId and eventId (Event Executive only)
+   *     description: Saves eventId in the voter's visited_event_ids array and increments event_visit_count (deduplicated per event).
+   *     tags: [Staff, Field Executives]
+   *     security:
+   *       - BearerAuth: []
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             required: [voterId, eventId]
+   *             properties:
+   *               voterId:
+   *                 type: integer
+   *                 example: 1
+   *               eventId:
+   *                 type: integer
+   *                 example: 1
+   *     responses:
+   *       200:
+   *         description: Updated voter with event_visit_count and visited_event_ids
+   *         content:
+   *           application/json:
+   *             schema:
+   *               $ref: '#/components/schemas/ExecutiveVoterDetailResponse'
+   *       400:
+   *         description: Invalid voterId or eventId
+   *       401:
+   *         description: Unauthorized
+   *       403:
+   *         description: Forbidden (not event_executive or cross-party resource)
+   *       404:
+   *         description: Voter or event not found
+   *   patch:
+   *     summary: Record a voter's event visit with voterId and eventId (Event Executive only)
+   *     tags: [Staff, Field Executives]
+   *     security:
+   *       - BearerAuth: []
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             required: [voterId, eventId]
+   *             properties:
+   *               voterId:
+   *                 type: integer
+   *               eventId:
+   *                 type: integer
+   *     responses:
+   *       200:
+   *         description: Updated voter with event_visit_count and visited_event_ids
+   * /api/field-executives/voters/event-visit:
+   *   post:
+   *     summary: Record a voter's event visit with voterId and eventId (Event Executive only)
+   *     tags: [Field Executives, Staff]
+   *     security:
+   *       - BearerAuth: []
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             required: [voterId, eventId]
+   *             properties:
+   *               voterId:
+   *                 type: integer
+   *               eventId:
+   *                 type: integer
+   *     responses:
+   *       200:
+   *         description: Updated voter with event_visit_count and visited_event_ids
+   */
+  router.post('/voters/event-visit', authenticateFieldExecutive, (req, res) =>
+    handleEventVisitUpdate(req, res, { requireEventId: true })
+  );
+  router.patch('/voters/event-visit', authenticateFieldExecutive, (req, res) =>
+    handleEventVisitUpdate(req, res, { requireEventId: true })
+  );
+
+  async function handlePrOfficeVisitUpdate(req, res, { requireReason = false } = {}) {
+    if (req.fieldExecutive?.role !== 'pr_office_executive') {
+      return res.status(403).json({
+        error: 'Access denied: only pr_office_executive can update PR office visit count',
+      });
+    }
+
+    const rawVoterId = req.params.id ?? req.body?.voterId ?? req.body?.voter_id;
+    const voterId = parsePositiveInt(rawVoterId);
+    if (!voterId) {
+      return res.status(400).json({ error: 'Valid numeric voterId is required' });
+    }
+
+    const rawReason = req.body?.search ?? req.body?.reason ?? req.body?.visitReason;
+    let reason = null;
+    if (rawReason !== undefined && rawReason !== null) {
+      if (typeof rawReason !== 'string' || !rawReason.trim()) {
+        return res.status(400).json({ error: 'search/reason must be a non-empty string' });
+      }
+      reason = rawReason.trim();
+    } else if (requireReason) {
+      return res.status(400).json({ error: 'voterId and search (visit reason) are required' });
+    }
+
+    const existing = await voterRepo.findVoterById(voterId);
+    if (!existing) {
+      return res.status(404).json({ error: 'Voter not found' });
+    }
+    if (!ensureResourceMatchesActorParty(req, res, existing.partyCode)) {
+      return undefined;
+    }
+
+    const updated = await voterRepo.incrementPrOfficeVisitCount(voterId, reason, {
+      executiveId: req.fieldExecutive.id,
+      partyId: existing.partyId ?? req.fieldExecutive.partyId ?? null,
+    });
+    broadcastVoterUpdate({
+      partyCode: existing.partyCode,
+      action: 'pr_office_visit_updated',
+      voter: updated,
+    });
+    return res.json(updated);
+  }
+
+  /**
+   * @openapi
+   * /api/staff/voters/pr-office-visit:
+   *   post:
+   *     summary: Record a voter's PR office visit with voterId and reason/search (PR Office Executive only)
+   *     description: Appends the visit reason (from search/reason) to the voter's pr_visit_reasons array and increments total_pr_visit_count by 1.
+   *     tags: [Staff, Field Executives]
+   *     security:
+   *       - BearerAuth: []
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             required: [voterId, search]
+   *             properties:
+   *               voterId:
+   *                 type: integer
+   *                 example: 1
+   *               search:
+   *                 type: string
+   *                 description: Visit reason text
+   *                 example: Ration card correction
+   *               reason:
+   *                 type: string
+   *                 description: Alias for search (visit reason text)
+   *     responses:
+   *       200:
+   *         description: Updated voter with total_pr_visit_count and pr_visit_reasons
+   *         content:
+   *           application/json:
+   *             schema:
+   *               $ref: '#/components/schemas/ExecutiveVoterDetailResponse'
+   *       400:
+   *         description: Invalid voterId or missing search/reason
+   *       401:
+   *         description: Unauthorized
+   *       403:
+   *         description: Forbidden (not pr_office_executive or cross-party voter)
+   *       404:
+   *         description: Voter not found
+   *   patch:
+   *     summary: Record a voter's PR office visit with voterId and reason/search (PR Office Executive only)
+   *     tags: [Staff, Field Executives]
+   *     security:
+   *       - BearerAuth: []
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             required: [voterId, search]
+   *             properties:
+   *               voterId:
+   *                 type: integer
+   *               search:
+   *                 type: string
+   *               reason:
+   *                 type: string
+   *     responses:
+   *       200:
+   *         description: Updated voter with total_pr_visit_count and pr_visit_reasons
+   * /api/field-executives/voters/pr-office-visit:
+   *   post:
+   *     summary: Record a voter's PR office visit with voterId and reason/search (PR Office Executive only)
+   *     tags: [Field Executives, Staff]
+   *     security:
+   *       - BearerAuth: []
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             required: [voterId, search]
+   *             properties:
+   *               voterId:
+   *                 type: integer
+   *               search:
+   *                 type: string
+   *               reason:
+   *                 type: string
+   *     responses:
+   *       200:
+   *         description: Updated voter with total_pr_visit_count and pr_visit_reasons
+   */
+  router.post('/voters/pr-office-visit', authenticateFieldExecutive, (req, res) =>
+    handlePrOfficeVisitUpdate(req, res, { requireReason: true })
+  );
+  router.patch('/voters/pr-office-visit', authenticateFieldExecutive, (req, res) =>
+    handlePrOfficeVisitUpdate(req, res, { requireReason: true })
+  );
+
   /**
    * @openapi
    * /api/field-executives/voters/{id}:
@@ -539,6 +923,12 @@ export function createFieldExecutiveRouter(
    *         description: Voter not found
    */
   router.patch('/voters/:id/status', authenticateFieldExecutive, async (req, res) => {
+    if (req.fieldExecutive?.role !== 'field_executive') {
+      return res.status(403).json({
+        error: 'Access denied: only field_executive can change voter color code',
+      });
+    }
+
     const voterId = parsePositiveInt(req.params.id);
     if (!voterId) {
       return res.status(400).json({ error: 'Valid numeric voter ID is required' });
@@ -726,6 +1116,288 @@ export function createFieldExecutiveRouter(
     });
     return res.json(updated);
   });
+
+  /**
+   * @openapi
+   * /api/staff/voters/{id}/pr-office-visit:
+   *   patch:
+   *     summary: Increment voter PR office visit count by 1 (PR Office Executive only)
+   *     description: Increments total_pr_visit_count by 1 for a voter within the authenticated pr_office_executive's party.
+   *     tags: [Staff, Field Executives]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: path
+   *         name: id
+   *         required: true
+   *         schema:
+   *           type: integer
+   *     responses:
+   *       200:
+   *         description: Updated voter with incremented total_pr_visit_count and family details
+   *         content:
+   *           application/json:
+   *             schema:
+   *               $ref: '#/components/schemas/ExecutiveVoterDetailResponse'
+   *       400:
+   *         description: Invalid voter ID
+   *       401:
+   *         description: Unauthorized
+   *       403:
+   *         description: Forbidden (not pr_office_executive or voter belongs to another party)
+   *       404:
+   *         description: Voter not found
+   *   post:
+   *     summary: Increment voter PR office visit count by 1 (PR Office Executive only)
+   *     tags: [Staff, Field Executives]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: path
+   *         name: id
+   *         required: true
+   *         schema:
+   *           type: integer
+   *     responses:
+   *       200:
+   *         description: Updated voter with incremented total_pr_visit_count
+   * /api/field-executives/voters/{id}/pr-office-visit:
+   *   patch:
+   *     summary: Increment voter PR office visit count by 1 (PR Office Executive only)
+   *     tags: [Field Executives, Staff]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: path
+   *         name: id
+   *         required: true
+   *         schema:
+   *           type: integer
+   *     responses:
+   *       200:
+   *         description: Updated voter with incremented total_pr_visit_count and family details
+   *         content:
+   *           application/json:
+   *             schema:
+   *               $ref: '#/components/schemas/ExecutiveVoterDetailResponse'
+   *       400:
+   *         description: Invalid voter ID
+   *       401:
+   *         description: Unauthorized
+   *       403:
+   *         description: Forbidden (not pr_office_executive or voter belongs to another party)
+   *       404:
+   *         description: Voter not found
+   */
+  router.patch('/voters/:id/pr-office-visit', authenticateFieldExecutive, (req, res) =>
+    handlePrOfficeVisitUpdate(req, res, { requireReason: false })
+  );
+  router.post('/voters/:id/pr-office-visit', authenticateFieldExecutive, (req, res) =>
+    handlePrOfficeVisitUpdate(req, res, { requireReason: false })
+  );
+
+  /**
+   * @openapi
+   * /api/staff/voters/{id}/event-visit:
+   *   patch:
+   *     summary: Increment voter event visit count and optionally save eventId (Event Executive only)
+   *     description: Saves eventId (when provided) into the voter's visited_event_ids array and increments event_visit_count for a voter within the authenticated event_executive's party.
+   *     tags: [Staff, Field Executives]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: path
+   *         name: id
+   *         required: true
+   *         schema:
+   *           type: integer
+   *     requestBody:
+   *       required: false
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             properties:
+   *               eventId:
+   *                 type: integer
+   *                 example: 1
+   *     responses:
+   *       200:
+   *         description: Updated voter with incremented event_visit_count, visited_event_ids, and family details
+   *         content:
+   *           application/json:
+   *             schema:
+   *               $ref: '#/components/schemas/ExecutiveVoterDetailResponse'
+   *       400:
+   *         description: Invalid voter ID or eventId
+   *       401:
+   *         description: Unauthorized
+   *       403:
+   *         description: Forbidden (not event_executive or resource belongs to another party)
+   *       404:
+   *         description: Voter or event not found
+   *   post:
+   *     summary: Increment voter event visit count and optionally save eventId (Event Executive only)
+   *     tags: [Staff, Field Executives]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: path
+   *         name: id
+   *         required: true
+   *         schema:
+   *           type: integer
+   *     requestBody:
+   *       required: false
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             properties:
+   *               eventId:
+   *                 type: integer
+   *     responses:
+   *       200:
+   *         description: Updated voter with incremented event_visit_count and visited_event_ids
+   * /api/field-executives/voters/{id}/event-visit:
+   *   patch:
+   *     summary: Increment voter event visit count and optionally save eventId (Event Executive only)
+   *     tags: [Field Executives, Staff]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: path
+   *         name: id
+   *         required: true
+   *         schema:
+   *           type: integer
+   *     requestBody:
+   *       required: false
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             properties:
+   *               eventId:
+   *                 type: integer
+   *     responses:
+   *       200:
+   *         description: Updated voter with incremented event_visit_count, visited_event_ids, and family details
+   *         content:
+   *           application/json:
+   *             schema:
+   *               $ref: '#/components/schemas/ExecutiveVoterDetailResponse'
+   *       400:
+   *         description: Invalid voter ID or eventId
+   *       401:
+   *         description: Unauthorized
+   *       403:
+   *         description: Forbidden (not event_executive or resource belongs to another party)
+   *       404:
+   *         description: Voter or event not found
+   */
+  router.patch('/voters/:id/event-visit', authenticateFieldExecutive, (req, res) =>
+    handleEventVisitUpdate(req, res, { requireEventId: false })
+  );
+  router.post('/voters/:id/event-visit', authenticateFieldExecutive, (req, res) =>
+    handleEventVisitUpdate(req, res, { requireEventId: false })
+  );
+
+  /**
+   * @openapi
+   * /api/staff/voters/{id}/events:
+   *   get:
+   *     summary: Get list of events visited by a voter (Event Executive only)
+   *     description: Returns all events visited by the given voter ID within the authenticated event_executive's party.
+   *     tags: [Staff, Field Executives]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: path
+   *         name: id
+   *         required: true
+   *         schema:
+   *           type: integer
+   *     responses:
+   *       200:
+   *         description: Voter summary and list of visited events
+   *       400:
+   *         description: Invalid voter ID
+   *       401:
+   *         description: Unauthorized
+   *       403:
+   *         description: Forbidden (not event_executive or cross-party voter)
+   *       404:
+   *         description: Voter not found
+   * /api/field-executives/voters/{id}/events:
+   *   get:
+   *     summary: Get list of events visited by a voter (Event Executive only)
+   *     tags: [Field Executives, Staff]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: path
+   *         name: id
+   *         required: true
+   *         schema:
+   *           type: integer
+   *     responses:
+   *       200:
+   *         description: Voter summary and list of visited events
+   * /api/staff/voters/{id}/event-visits:
+   *   get:
+   *     summary: Alias for getting events visited by a voter (Event Executive only)
+   *     tags: [Staff, Field Executives]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: path
+   *         name: id
+   *         required: true
+   *         schema:
+   *           type: integer
+   *     responses:
+   *       200:
+   *         description: Voter summary and list of visited events
+   */
+  async function handleGetVoterVisitedEvents(req, res) {
+    if (req.fieldExecutive?.role !== 'event_executive') {
+      return res.status(403).json({
+        error: 'Access denied: only event_executive can view voter event visits',
+      });
+    }
+
+    const voterId = parsePositiveInt(req.params.id);
+    if (!voterId) {
+      return res.status(400).json({ error: 'Valid numeric voter ID is required' });
+    }
+
+    const existing = await voterRepo.findVoterById(voterId);
+    if (!existing) {
+      return res.status(404).json({ error: 'Voter not found' });
+    }
+    if (!ensureResourceMatchesActorParty(req, res, existing.partyCode)) {
+      return undefined;
+    }
+
+    const events = await eventRepo.listVisitedEventsByVoterId(
+      voterId,
+      existing.visited_event_ids ?? []
+    );
+
+    return res.json({
+      voterId: existing.id,
+      epicNumber: existing.epicNumber,
+      fullName: existing.fullName,
+      event_visit_count: existing.event_visit_count ?? events.length,
+      visited_event_ids: existing.visited_event_ids ?? events.map((e) => e.id),
+      events,
+      data: events,
+    });
+  }
+
+  router.get('/voters/:id/events', authenticateFieldExecutive, handleGetVoterVisitedEvents);
+  router.get('/voters/:id/event-visits', authenticateFieldExecutive, handleGetVoterVisitedEvents);
 
   /**
    * @openapi
@@ -943,6 +1615,262 @@ export function createFieldExecutiveRouter(
   router.get('/reports/voter-counts', authenticateFieldExecutive, async (req, res) => {
     const counts = await voterRepo.getExecutiveVoterCounts(parseExecutiveWardFilter(req));
     return res.json(counts);
+  });
+
+  function parseOptionalDateFilter(rawValue, fieldName, res) {
+    if (rawValue === undefined || rawValue === null) return undefined;
+    if (typeof rawValue !== 'string') {
+      res.status(400).json({ error: `${fieldName} must be in YYYY-MM-DD format` });
+      return null;
+    }
+    const trimmed = rawValue.trim();
+    if (!trimmed) return undefined;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      res.status(400).json({ error: `${fieldName} must be in YYYY-MM-DD format` });
+      return null;
+    }
+    const parsed = new Date(`${trimmed}T00:00:00Z`);
+    if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== trimmed) {
+      res.status(400).json({ error: `${fieldName} is not a valid calendar date` });
+      return null;
+    }
+    return trimmed;
+  }
+
+  /**
+   * @openapi
+   * /api/staff/reports/daily-visits-trend:
+   *   get:
+   *     summary: Get day-wise visit trend counts (Sunday through Saturday) for PR Office Executive and Event Executive
+   *     description: Returns visit counts grouped by day of week (Sunday..Saturday) for the authenticated pr_office_executive or event_executive's party, optionally filtered by startDate, endDate, and mine=true.
+   *     tags: [Staff, Field Executives]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: query
+   *         name: startDate
+   *         schema:
+   *           type: string
+   *           format: date
+   *       - in: query
+   *         name: endDate
+   *         schema:
+   *           type: string
+   *           format: date
+   *       - in: query
+   *         name: mine
+   *         schema:
+   *           type: boolean
+   *         description: Optional (PR Office Executive) filter to only visits recorded by the signed-in executive
+   *     responses:
+   *       200:
+   *         description: Weekday-wise visit trend counts (Sunday through Saturday)
+   *       400:
+   *         description: Invalid date parameter
+   *       401:
+   *         description: Unauthorized
+   *       403:
+   *         description: Forbidden (only pr_office_executive or event_executive)
+   * /api/field-executives/reports/daily-visits-trend:
+   *   get:
+   *     summary: Get day-wise visit trend counts (Sunday through Saturday) for PR Office Executive and Event Executive
+   *     tags: [Field Executives, Staff]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: query
+   *         name: startDate
+   *         schema:
+   *           type: string
+   *           format: date
+   *       - in: query
+   *         name: endDate
+   *         schema:
+   *           type: string
+   *           format: date
+   *       - in: query
+   *         name: mine
+   *         schema:
+   *           type: boolean
+   *     responses:
+   *       200:
+   *         description: Weekday-wise visit trend counts (Sunday through Saturday)
+   */
+  async function handleDailyVisitsTrend(req, res) {
+    const role = req.fieldExecutive?.role;
+    if (role !== 'pr_office_executive' && role !== 'event_executive') {
+      return res.status(403).json({
+        error: 'Access denied: only pr_office_executive or event_executive can view daily visit trends',
+      });
+    }
+
+    const startDate = parseOptionalDateFilter(req.query.startDate ?? req.query.fromDate, 'startDate', res);
+    if (startDate === null) return undefined;
+
+    const endDate = parseOptionalDateFilter(req.query.endDate ?? req.query.toDate, 'endDate', res);
+    if (endDate === null) return undefined;
+
+    if (startDate && endDate && startDate > endDate) {
+      return res.status(400).json({ error: 'startDate must be on or before endDate' });
+    }
+
+    let mine;
+    if (req.query.mine !== undefined && String(req.query.mine).trim() !== '') {
+      mine = parseOptionalBoolean(req.query.mine);
+      if (mine === null) {
+        return res.status(400).json({ error: 'mine must be true or false' });
+      }
+    }
+
+    const report = await voterRepo.getDailyVisitTrend({
+      role,
+      partyCode: req.fieldExecutive.partyCode,
+      startDate,
+      endDate,
+      executiveId: mine ? req.fieldExecutive.id : undefined,
+    });
+    return res.json(report);
+  }
+
+  router.get('/reports/daily-visits-trend', authenticateFieldExecutive, handleDailyVisitsTrend);
+  router.get('/reports/visit-days-trend', authenticateFieldExecutive, handleDailyVisitsTrend);
+
+  /**
+   * @openapi
+   * /api/staff/events:
+   *   get:
+   *     summary: Get event names with their IDs (Event Executive only)
+   *     description: Returns [{ id, eventName }] for the authenticated event_executive's party, optionally filtered by search.
+   *     tags: [Staff, Field Executives]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: query
+   *         name: search
+   *         schema:
+   *           type: string
+   *         description: Optional search filter on eventName
+   *     responses:
+   *       200:
+   *         description: List of event IDs and names
+   *         content:
+   *           application/json:
+   *             schema:
+   *               type: object
+   *               properties:
+   *                 events:
+   *                   type: array
+   *                   items:
+   *                     type: object
+   *                     properties:
+   *                       id:
+   *                         type: integer
+   *                         example: 1
+   *                       eventName:
+   *                         type: string
+   *                         example: Delhi Sabha
+   *       401:
+   *         description: Unauthorized
+   *       403:
+   *         description: Forbidden (not event_executive)
+   * /api/field-executives/events:
+   *   get:
+   *     summary: Get event names with their IDs (Event Executive only)
+   *     tags: [Field Executives, Staff]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: query
+   *         name: search
+   *         schema:
+   *           type: string
+   *     responses:
+   *       200:
+   *         description: List of event IDs and names
+   */
+  router.get('/events', authenticateFieldExecutive, async (req, res) => {
+    if (req.fieldExecutive?.role !== 'event_executive') {
+      return res.status(403).json({
+        error: 'Access denied: only event_executive can view events',
+      });
+    }
+
+    const events = await eventRepo.listEventNames({
+      partyCode: req.fieldExecutive.partyCode,
+      search: typeof req.query.search === 'string' && req.query.search.trim() ? req.query.search.trim() : undefined,
+    });
+    return res.json({ events, data: events });
+  });
+
+  /**
+   * @openapi
+   * /api/staff/events/{id}:
+   *   get:
+   *     summary: Get event name and details by ID (Event Executive only)
+   *     tags: [Staff, Field Executives]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: path
+   *         name: id
+   *         required: true
+   *         schema:
+   *           type: integer
+   *     responses:
+   *       200:
+   *         description: Event ID, eventName, and details
+   *       400:
+   *         description: Invalid event ID
+   *       401:
+   *         description: Unauthorized
+   *       403:
+   *         description: Forbidden
+   *       404:
+   *         description: Event not found
+   * /api/field-executives/events/{id}:
+   *   get:
+   *     summary: Get event name and details by ID (Event Executive only)
+   *     tags: [Field Executives, Staff]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: path
+   *         name: id
+   *         required: true
+   *         schema:
+   *           type: integer
+   *     responses:
+   *       200:
+   *         description: Event ID, eventName, and details
+   */
+  router.get('/events/:id', authenticateFieldExecutive, async (req, res) => {
+    if (req.fieldExecutive?.role !== 'event_executive') {
+      return res.status(403).json({
+        error: 'Access denied: only event_executive can view events',
+      });
+    }
+
+    const eventId = parsePositiveInt(req.params.id);
+    if (!eventId) {
+      return res.status(400).json({ error: 'Valid numeric event ID is required' });
+    }
+
+    const event = await eventRepo.findById(eventId);
+    if (!event) {
+      return res.status(404).json({ error: 'Event not found' });
+    }
+    if (!ensureResourceMatchesActorParty(req, res, event.partyCode)) {
+      return undefined;
+    }
+
+    return res.json({
+      id: event.id,
+      eventName: event.eventName,
+      place: event.place ?? null,
+      location: event.location ?? null,
+      eventDate: event.eventDate ?? null,
+      description: event.description ?? null,
+    });
   });
 
   return router;

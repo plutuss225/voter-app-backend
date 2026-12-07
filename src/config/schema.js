@@ -10,7 +10,9 @@ async function ensureColumnExists(tableName, columnName, definitionSql) {
 
   if (rows.length === 0) {
     await pool.query(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definitionSql}`);
+    return true;
   }
+  return false;
 }
 
 async function ensureIndexExists(tableName, indexName, indexSql) {
@@ -178,12 +180,14 @@ export async function initDatabaseSchema() {
       phone VARCHAR(20) NOT NULL UNIQUE,
       email VARCHAR(255) NOT NULL UNIQUE,
       password_hash VARCHAR(255) NOT NULL,
+      role VARCHAR(50) NOT NULL DEFAULT 'field_executive',
       is_active TINYINT(1) NOT NULL DEFAULT 1,
       token_version INT UNSIGNED NOT NULL DEFAULT 1,
       last_login_at DATETIME NULL,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
       INDEX idx_field_executives_party_id (party_id),
+      INDEX idx_field_executives_role (role),
       CONSTRAINT fk_field_executives_party
         FOREIGN KEY (party_id) REFERENCES parties(id)
         ON DELETE CASCADE
@@ -192,8 +196,18 @@ export async function initDatabaseSchema() {
 
   await ensureColumnExists(
     'field_executives',
+    'role',
+    "VARCHAR(50) NOT NULL DEFAULT 'field_executive' AFTER password_hash"
+  );
+  await ensureColumnExists(
+    'field_executives',
     'token_version',
     'INT UNSIGNED NOT NULL DEFAULT 1 AFTER is_active'
+  );
+  await ensureIndexExists(
+    'field_executives',
+    'idx_field_executives_role',
+    'INDEX idx_field_executives_role (role)'
   );
 
   await pool.query(`
@@ -221,6 +235,10 @@ export async function initDatabaseSchema() {
       voter_condition VARCHAR(20) NULL DEFAULT NULL,
       visited_by_executive_id INT UNSIGNED NULL,
       visited_at DATETIME NULL,
+      total_pr_visit_count INT UNSIGNED NOT NULL DEFAULT 0,
+      pr_visit_reasons JSON NULL,
+      event_visit_count INT UNSIGNED NOT NULL DEFAULT 0,
+      visited_event_ids JSON NULL,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
       INDEX idx_voters_party_id (party_id),
@@ -285,6 +303,29 @@ export async function initDatabaseSchema() {
     'visited_at',
     'DATETIME NULL AFTER visited_by_executive_id'
   );
+  const addedPrVisitCount = await ensureColumnExists(
+    'voters',
+    'total_pr_visit_count',
+    'INT UNSIGNED NOT NULL DEFAULT 0 AFTER visited_at'
+  );
+  if (addedPrVisitCount) {
+    await pool.query('UPDATE voters SET total_pr_visit_count = 1 WHERE is_visited = 1');
+  }
+  await ensureColumnExists(
+    'voters',
+    'pr_visit_reasons',
+    'JSON NULL AFTER total_pr_visit_count'
+  );
+  const addedEventVisitCount = await ensureColumnExists(
+    'voters',
+    'event_visit_count',
+    'INT UNSIGNED NOT NULL DEFAULT 0 AFTER total_pr_visit_count'
+  );
+  const addedVisitedEventIds = await ensureColumnExists(
+    'voters',
+    'visited_event_ids',
+    'JSON NULL AFTER event_visit_count'
+  );
   await pool.query('ALTER TABLE voters MODIFY COLUMN color_code VARCHAR(30) NULL DEFAULT NULL');
   await pool.query("ALTER TABLE voters MODIFY COLUMN status VARCHAR(50) NOT NULL DEFAULT 'pending'");
   await ensureIndexExists('voters', 'idx_voters_party_id', 'INDEX idx_voters_party_id (party_id)');
@@ -340,6 +381,98 @@ export async function initDatabaseSchema() {
         ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+
+  await ensureIndexExists(
+    'event_visits',
+    'idx_event_visits_visited_at',
+    'INDEX idx_event_visits_visited_at (visited_at)'
+  );
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS pr_office_visits (
+      id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      party_id INT UNSIGNED NULL,
+      voter_id INT UNSIGNED NOT NULL,
+      executive_id INT UNSIGNED NULL,
+      reason VARCHAR(255) NULL,
+      visited_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_pr_office_visits_party_id (party_id),
+      INDEX idx_pr_office_visits_voter_id (voter_id),
+      INDEX idx_pr_office_visits_executive_id (executive_id),
+      INDEX idx_pr_office_visits_visited_at (visited_at),
+      CONSTRAINT fk_pr_office_visits_party
+        FOREIGN KEY (party_id) REFERENCES parties(id)
+        ON DELETE SET NULL,
+      CONSTRAINT fk_pr_office_visits_voter
+        FOREIGN KEY (voter_id) REFERENCES voters(id)
+        ON DELETE CASCADE,
+      CONSTRAINT fk_pr_office_visits_executive
+        FOREIGN KEY (executive_id) REFERENCES field_executives(id)
+        ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  // Backfill pr_office_visits for PR visits recorded before the pr_office_visits table existed.
+  const [unloggedPrVoters] = await pool.query(
+    `SELECT v.id, v.party_id, v.total_pr_visit_count, v.pr_visit_reasons,
+            COALESCE(v.visited_at, v.updated_at, v.created_at) AS visit_ts,
+            COUNT(pov.id) AS logged_count
+     FROM voters v
+     LEFT JOIN pr_office_visits pov ON pov.voter_id = v.id
+     WHERE v.total_pr_visit_count > 0
+       AND (v.pr_visit_reasons IS NOT NULL OR v.visited_at IS NULL)
+     GROUP BY v.id
+     HAVING logged_count < v.total_pr_visit_count`
+  );
+
+  for (const row of unloggedPrVoters) {
+    let reasons = [];
+    if (Array.isArray(row.pr_visit_reasons)) {
+      reasons = row.pr_visit_reasons;
+    } else if (typeof row.pr_visit_reasons === 'string' && row.pr_visit_reasons.trim()) {
+      try {
+        const parsed = JSON.parse(row.pr_visit_reasons);
+        if (Array.isArray(parsed)) reasons = parsed;
+      } catch {
+        reasons = [];
+      }
+    }
+    const loggedCount = Number(row.logged_count ?? 0);
+    const totalCount = Number(row.total_pr_visit_count ?? 0);
+    for (let i = loggedCount; i < totalCount; i += 1) {
+      const rawReason = reasons[i];
+      const reason =
+        typeof rawReason === 'string' && rawReason.trim() ? rawReason.trim().slice(0, 255) : null;
+      await pool.query(
+        `INSERT INTO pr_office_visits (party_id, voter_id, executive_id, reason, visited_at)
+         VALUES (?, ?, NULL, ?, ?)`,
+        [row.party_id ?? null, row.id, reason, row.visit_ts]
+      );
+    }
+  }
+
+  if (addedEventVisitCount) {
+    await pool.query(
+      'UPDATE voters v SET event_visit_count = (SELECT COUNT(*) FROM event_visits ev WHERE ev.voter_id = v.id)'
+    );
+  }
+  if (addedVisitedEventIds) {
+    const [visitRows] = await pool.query(
+      'SELECT voter_id, event_id FROM event_visits ORDER BY id ASC'
+    );
+    const byVoter = new Map();
+    for (const row of visitRows) {
+      if (!byVoter.has(row.voter_id)) byVoter.set(row.voter_id, []);
+      const list = byVoter.get(row.voter_id);
+      if (!list.includes(row.event_id)) list.push(row.event_id);
+    }
+    for (const [voterId, eventIds] of byVoter.entries()) {
+      await pool.query('UPDATE voters SET visited_event_ids = ? WHERE id = ?', [
+        JSON.stringify(eventIds),
+        voterId,
+      ]);
+    }
+  }
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS voter_mismatch_records (

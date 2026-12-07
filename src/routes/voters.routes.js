@@ -682,6 +682,12 @@ export function createVotersRouter(
    *         description: Voter not found
    */
   router.patch('/:id/status', authenticateActor, async (req, res) => {
+    if (req.actor?.type === 'field_executive' && req.fieldExecutive?.role !== 'field_executive') {
+      return res.status(403).json({
+        error: 'Access denied: only field_executive can change voter color code',
+      });
+    }
+
     const voterId = parsePositiveInt(req.params.id);
     if (!voterId) {
       return res.status(400).json({ error: 'Valid numeric voter ID is required' });

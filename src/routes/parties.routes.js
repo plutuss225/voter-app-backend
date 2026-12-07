@@ -56,6 +56,7 @@ export function createPartiesRouter(
 
     return res.json({
       role: req.actor.type,
+      staffRole: req.actor.user?.role ?? null,
       partyCode,
       party,
       families,
@@ -91,6 +92,7 @@ export function createPartiesRouter(
 
     return res.json({
       role: req.actor.type,
+      staffRole: req.actor.user?.role ?? null,
       userId: req.actor.user.id,
       name: req.actor.user.name,
       email: req.actor.user.email,

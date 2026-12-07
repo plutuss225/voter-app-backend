@@ -175,6 +175,117 @@ export function toPublicFamily(row, memberCount) {
   return family;
 }
 
+export function parsePrVisitReasons(raw) {
+  let list = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) list = parsed;
+    } catch {
+      list = [];
+    }
+  }
+  return list
+    .filter((item) => typeof item === 'string' && item.trim().length > 0)
+    .map((item) => item.trim());
+}
+
+const WEEKDAY_META = [
+  { day: 'Sunday', shortDay: 'Sun', dayIndex: 0 },
+  { day: 'Monday', shortDay: 'Mon', dayIndex: 1 },
+  { day: 'Tuesday', shortDay: 'Tue', dayIndex: 2 },
+  { day: 'Wednesday', shortDay: 'Wed', dayIndex: 3 },
+  { day: 'Thursday', shortDay: 'Thu', dayIndex: 4 },
+  { day: 'Friday', shortDay: 'Fri', dayIndex: 5 },
+  { day: 'Saturday', shortDay: 'Sat', dayIndex: 6 },
+];
+
+export function buildWeekdayTrendPayload({
+  role,
+  visitType,
+  partyCode,
+  rawCountsByDayNumber = new Map(),
+}) {
+  const counts = {};
+  let totalVisits = 0;
+  const trend = WEEKDAY_META.map((meta) => {
+    const count = Number(rawCountsByDayNumber.get(meta.dayIndex + 1) ?? 0);
+    counts[meta.day] = count;
+    totalVisits += count;
+    return {
+      ...meta,
+      count,
+    };
+  });
+
+  return {
+    role,
+    visitType,
+    partyCode: normalizePartyCode(partyCode) || null,
+    totalVisits,
+    counts,
+    trend,
+  };
+}
+
+export function parseVisitedEventIds(raw) {
+  let list = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) list = parsed;
+    } catch {
+      list = [];
+    }
+  }
+  const seen = new Set();
+  const result = [];
+  for (const item of list) {
+    const num = Number(item);
+    if (Number.isInteger(num) && num > 0 && !seen.has(num)) {
+      seen.add(num);
+      result.push(num);
+    }
+  }
+  return result;
+}
+
+export async function recordVoterEventVisitOnConnection(connection, { voterId, eventId }) {
+  const numericEventId = Number(eventId);
+  const [insertResult] = await connection.query(
+    `INSERT IGNORE INTO event_visits (event_id, voter_id)
+     VALUES (?, ?)`,
+    [numericEventId, voterId]
+  );
+
+  const [voterRows] = await connection.query(
+    'SELECT visited_event_ids, event_visit_count FROM voters WHERE id = ? FOR UPDATE',
+    [voterId]
+  );
+  if (voterRows.length === 0) return null;
+
+  const currentIds = parseVisitedEventIds(voterRows[0].visited_event_ids);
+  const hasEventId = currentIds.includes(numericEventId);
+  const nextIds = hasEventId ? currentIds : [...currentIds, numericEventId];
+  const increment = insertResult.affectedRows > 0 ? 1 : 0;
+
+  if (!hasEventId || increment > 0) {
+    await connection.query(
+      'UPDATE voters SET visited_event_ids = ?, event_visit_count = event_visit_count + ? WHERE id = ?',
+      [JSON.stringify(nextIds), increment, voterId]
+    );
+  }
+
+  return {
+    visited_event_ids: nextIds,
+    event_visit_count: Number(voterRows[0].event_visit_count ?? 0) + increment,
+  };
+}
+
 export function toPublicVoter(row) {
   if (!row) return null;
   const dob =
@@ -211,6 +322,10 @@ export function toPublicVoter(row) {
     isDead: row.voter_condition === 'dead',
     visitedByExecutiveId: row.visited_by_executive_id ?? null,
     visitedAt: row.visited_at ?? null,
+    total_pr_visit_count: Number(row.total_pr_visit_count ?? 0),
+    pr_visit_reasons: parsePrVisitReasons(row.pr_visit_reasons),
+    event_visit_count: Number(row.event_visit_count ?? 0),
+    visited_event_ids: parseVisitedEventIds(row.visited_event_ids),
     createdAt: row.created_at ?? null,
   };
 
@@ -798,6 +913,8 @@ export const voterRepository = {
     status,
     isVip,
     area,
+    minEventVisits,
+    minPrVisits,
   } = {}) {
     const conditions = [];
     const params = [];
@@ -872,6 +989,14 @@ export const voterRepository = {
       conditions.push('v.is_vip = ?');
       params.push(isVip ? 1 : 0);
     }
+    if (minEventVisits !== undefined) {
+      conditions.push('v.event_visit_count >= ?');
+      params.push(minEventVisits);
+    }
+    if (minPrVisits !== undefined) {
+      conditions.push('v.total_pr_visit_count >= ?');
+      params.push(minPrVisits);
+    }
     if (area) {
       const areaTerms = expandBilingualSearchTerms(area.trim());
       if (areaTerms.length === 1) {
@@ -922,6 +1047,45 @@ export const voterRepository = {
               f.ward_no, f.polling_booth, f.constituency, f.city, f.state, f.pincode
        ${baseSql}
        ORDER BY f.id ASC, v.serial_number ASC, v.id ASC
+       LIMIT ? OFFSET ?`,
+      [...baseParams, limit, offset]
+    );
+
+    return {
+      data: rows.map(toPublicVoter),
+      pagination: buildPaginationMeta(page, limit, total),
+    };
+  },
+
+  async listVotersByVisitTypePaginated({
+    visitType,
+    partyCode,
+    search,
+    wardNo,
+    wardNos,
+    page = 1,
+    limit = 10,
+  } = {}) {
+    const isEvent = visitType === 'event';
+    const { baseSql, baseParams } = this.buildVoterQueryParts({
+      partyCode,
+      search,
+      wardNo,
+      wardNos,
+      minEventVisits: isEvent ? 1 : undefined,
+      minPrVisits: isEvent ? undefined : 1,
+    });
+    const offset = (page - 1) * limit;
+
+    const [countRows] = await pool.query(`SELECT COUNT(*) AS total ${baseSql}`, baseParams);
+    const total = Number(countRows[0]?.total ?? 0);
+
+    const orderColumn = isEvent ? 'v.event_visit_count' : 'v.total_pr_visit_count';
+    const [rows] = await pool.query(
+      `SELECT v.*, p.party_code, w.ward_name, f.family_code, f.head_name, f.house_no, f.address_line,
+              f.ward_no, f.polling_booth, f.constituency, f.city, f.state, f.pincode
+       ${baseSql}
+       ORDER BY ${orderColumn} DESC, v.id DESC
        LIMIT ? OFFSET ?`,
       [...baseParams, limit, offset]
     );
@@ -1113,6 +1277,87 @@ export const voterRepository = {
       id,
     ]);
     if (result.affectedRows === 0) return null;
+    return this.findVoterWithFamilyById(id);
+  },
+
+  async incrementPrOfficeVisitCount(
+    id,
+    reason = null,
+    { executiveId = null, partyId = null } = {}
+  ) {
+    const trimmedReason =
+      typeof reason === 'string' && reason.trim() ? reason.trim().slice(0, 255) : null;
+
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [rows] = await connection.query(
+        'SELECT party_id, pr_visit_reasons FROM voters WHERE id = ? FOR UPDATE',
+        [id]
+      );
+      if (rows.length === 0) {
+        await connection.rollback();
+        return null;
+      }
+
+      const resolvedPartyId = rows[0].party_id ?? partyId ?? null;
+      if (trimmedReason) {
+        const nextReasons = [...parsePrVisitReasons(rows[0].pr_visit_reasons), trimmedReason];
+        await connection.query(
+          'UPDATE voters SET total_pr_visit_count = total_pr_visit_count + 1, pr_visit_reasons = ? WHERE id = ?',
+          [JSON.stringify(nextReasons), id]
+        );
+      } else {
+        await connection.query(
+          'UPDATE voters SET total_pr_visit_count = total_pr_visit_count + 1 WHERE id = ?',
+          [id]
+        );
+      }
+
+      await connection.query(
+        `INSERT INTO pr_office_visits (party_id, voter_id, executive_id, reason)
+         VALUES (?, ?, ?, ?)`,
+        [resolvedPartyId, id, executiveId, trimmedReason]
+      );
+
+      await connection.commit();
+    } catch (err) {
+      await connection.rollback();
+      throw err;
+    } finally {
+      connection.release();
+    }
+    return this.findVoterWithFamilyById(id);
+  },
+
+  async incrementEventVisitCount(id, eventId = null) {
+    if (eventId === null || eventId === undefined) {
+      const [result] = await pool.query(
+        'UPDATE voters SET event_visit_count = event_visit_count + 1 WHERE id = ?',
+        [id]
+      );
+      if (result.affectedRows === 0) return null;
+      return this.findVoterWithFamilyById(id);
+    }
+
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      const recorded = await recordVoterEventVisitOnConnection(connection, {
+        voterId: id,
+        eventId,
+      });
+      if (!recorded) {
+        await connection.rollback();
+        return null;
+      }
+      await connection.commit();
+    } catch (err) {
+      await connection.rollback();
+      throw err;
+    } finally {
+      connection.release();
+    }
     return this.findVoterWithFamilyById(id);
   },
 
@@ -1310,7 +1555,7 @@ export const voterRepository = {
       );
     } else if (visitedByExecutiveId !== undefined && visitedByExecutiveId !== null) {
       [result] = await pool.query(
-        `UPDATE voters SET color_code = ?, status = ?, is_visited = 1, visited_by_executive_id = ?, visited_at = NOW() ${targetClause}`,
+        `UPDATE voters SET color_code = ?, status = ?, is_visited = 1, visited_by_executive_id = ?, visited_at = NOW(), total_pr_visit_count = total_pr_visit_count + 1 ${targetClause}`,
         [colorCode ?? null, status, visitedByExecutiveId, targetValue]
       );
     } else {
@@ -1533,19 +1778,24 @@ export const voterRepository = {
     }
     const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
-    const [[wardVoterRows], [boothRows]] = await Promise.all([
+    const [[wardCountRows], [voterCountRows], [boothRows]] = await Promise.all([
       pool.query(
-        `SELECT
-           COUNT(DISTINCT w.id) AS total_wards,
-           COUNT(DISTINCT v.id) AS total_voters
+        `SELECT COUNT(*) AS total_wards
          FROM wards w
          INNER JOIN parties p ON p.id = w.party_id
-         LEFT JOIN voters v ON v.ward_id = w.id
          ${whereClause}`,
         params
       ),
       pool.query(
-        `SELECT COUNT(DISTINCT b.id) AS total_booths
+        `SELECT COUNT(*) AS total_voters
+         FROM voters v
+         INNER JOIN wards w ON w.id = v.ward_id
+         INNER JOIN parties p ON p.id = w.party_id
+         ${whereClause}`,
+        params
+      ),
+      pool.query(
+        `SELECT COUNT(*) AS total_booths
          FROM booths b
          INNER JOIN parties p ON p.id = b.party_id
          WHERE b.is_active = 1${normalizedParty ? ' AND p.party_code = ?' : ''}`,
@@ -1553,8 +1803,8 @@ export const voterRepository = {
       ),
     ]);
 
-    const totalWards = Number(wardVoterRows[0]?.total_wards ?? 0);
-    const totalVoters = Number(wardVoterRows[0]?.total_voters ?? 0);
+    const totalWards = Number(wardCountRows[0]?.total_wards ?? 0);
+    const totalVoters = Number(voterCountRows[0]?.total_voters ?? 0);
     let totalBooths = Number(boothRows[0]?.total_booths ?? 0);
 
     if (totalBooths === 0 && totalWards > 0) {
@@ -1577,8 +1827,7 @@ export const voterRepository = {
     };
   },
 
-  async getDashboardWards({ partyCode, search, zone } = {}) {
-    const normalizedParty = normalizePartyCode(partyCode);
+  async fetchWardBaseAndVoterStats(normalizedParty) {
     const conditions = [];
     const params = [];
     if (normalizedParty) {
@@ -1587,7 +1836,7 @@ export const voterRepository = {
     }
     const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
-    const [[wardRows], [boothRows], [execRows]] = await Promise.all([
+    const [[wardRows], [voterAggRows], [execRows]] = await Promise.all([
       pool.query(
         `SELECT
            w.id,
@@ -1595,19 +1844,60 @@ export const voterRepository = {
            p.party_code,
            p.name AS party_name,
            w.ward_no,
-           w.ward_name,
-           COUNT(DISTINCT v.id) AS total_electors,
-           COUNT(DISTINCT CASE WHEN v.status = 'pending' THEN v.id END) AS pending_blo_audit,
-           COUNT(DISTINCT COALESCE(NULLIF(TRIM(f.polling_booth), ''), w.polling_booth)) AS fallback_booths_count
+           w.ward_name
          FROM wards w
          INNER JOIN parties p ON p.id = w.party_id
-         LEFT JOIN families f ON f.ward_id = w.id
-         LEFT JOIN voters v ON v.ward_id = w.id
          ${whereClause}
-         GROUP BY w.id
          ORDER BY p.id ASC, CAST(w.ward_no AS UNSIGNED) ASC, w.ward_no ASC`,
         params
       ),
+      pool.query(
+        `SELECT
+           v.ward_id,
+           COUNT(*) AS total_electors,
+           COALESCE(SUM(CASE WHEN v.status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_blo_audit
+         FROM voters v
+         INNER JOIN wards w ON w.id = v.ward_id
+         INNER JOIN parties p ON p.id = w.party_id
+         ${whereClause}
+         GROUP BY v.ward_id`,
+        params
+      ),
+      pool.query(
+        `SELECT fe.party_id, fe.name
+         FROM field_executives fe
+         INNER JOIN parties p ON p.id = fe.party_id
+         WHERE fe.is_active = 1${normalizedParty ? ' AND p.party_code = ?' : ''}
+         ORDER BY fe.id ASC`,
+        normalizedParty ? [normalizedParty] : []
+      ),
+    ]);
+
+    const voterStatsByWard = new Map(
+      voterAggRows.map((row) => [
+        row.ward_id,
+        {
+          totalElectors: Number(row.total_electors ?? 0),
+          pendingBloAudit: Number(row.pending_blo_audit ?? 0),
+        },
+      ])
+    );
+
+    const execByParty = new Map();
+    for (const row of execRows) {
+      if (!execByParty.has(row.party_id)) execByParty.set(row.party_id, []);
+      execByParty.get(row.party_id).push(row.name);
+    }
+
+    return { wardRows, voterStatsByWard, execByParty, whereClause, params };
+  },
+
+  async getDashboardWards({ partyCode, search, zone } = {}) {
+    const normalizedParty = normalizePartyCode(partyCode);
+    const { wardRows, voterStatsByWard, execByParty, whereClause, params } =
+      await this.fetchWardBaseAndVoterStats(normalizedParty);
+
+    const [[boothRows], [fallbackBoothRows]] = await Promise.all([
       pool.query(
         `SELECT
            b.ward_id,
@@ -1620,12 +1910,15 @@ export const voterRepository = {
         params
       ),
       pool.query(
-        `SELECT fe.party_id, fe.name
-         FROM field_executives fe
-         INNER JOIN parties p ON p.id = fe.party_id
-         WHERE fe.is_active = 1${normalizedParty ? ' AND p.party_code = ?' : ''}
-         ORDER BY fe.id ASC`,
-        normalizedParty ? [normalizedParty] : []
+        `SELECT
+           w.id AS ward_id,
+           COUNT(DISTINCT COALESCE(NULLIF(TRIM(f.polling_booth), ''), w.polling_booth)) AS fallback_booths_count
+         FROM wards w
+         INNER JOIN parties p ON p.id = w.party_id
+         LEFT JOIN families f ON f.ward_id = w.id
+         ${whereClause}
+         GROUP BY w.id`,
+        params
       ),
     ]);
 
@@ -1639,11 +1932,9 @@ export const voterRepository = {
       ])
     );
 
-    const execByParty = new Map();
-    for (const row of execRows) {
-      if (!execByParty.has(row.party_id)) execByParty.set(row.party_id, []);
-      execByParty.get(row.party_id).push(row.name);
-    }
+    const fallbackBoothByWard = new Map(
+      fallbackBoothRows.map((r) => [r.ward_id, Number(r.fallback_booths_count ?? 0)])
+    );
 
     const zones = ['Zone A', 'Zone B', 'Zone C', 'Zone D'];
     const partyWardCounter = new Map();
@@ -1651,10 +1942,11 @@ export const voterRepository = {
       const partyIdx = partyWardCounter.get(row.party_id) ?? 0;
       partyWardCounter.set(row.party_id, partyIdx + 1);
 
-      const totalElectors = Number(row.total_electors ?? 0);
-      const pendingBloAudit = Number(row.pending_blo_audit ?? 0);
+      const voterStats = voterStatsByWard.get(row.id);
+      const totalElectors = voterStats?.totalElectors ?? 0;
+      const pendingBloAudit = voterStats?.pendingBloAudit ?? 0;
       const boothMeta = boothByWard.get(row.id);
-      const fallbackBooths = Number(row.fallback_booths_count ?? 0);
+      const fallbackBooths = fallbackBoothByWard.get(row.id) ?? 0;
       const boothsCount = boothMeta && boothMeta.boothsCount > 0 ? boothMeta.boothsCount : fallbackBooths;
       const amfCompliantBooths =
         boothMeta && boothMeta.boothsCount > 0 ? boothMeta.activeBoothsCount : fallbackBooths;
@@ -1696,6 +1988,73 @@ export const voterRepository = {
     }
 
     return result;
+  },
+
+  async getDashboardWardVerificationChart({ partyCode, search, zone } = {}) {
+    const normalizedParty = normalizePartyCode(partyCode);
+    const { wardRows, voterStatsByWard, execByParty } =
+      await this.fetchWardBaseAndVoterStats(normalizedParty);
+
+    const zones = ['Zone A', 'Zone B', 'Zone C', 'Zone D'];
+    const partyWardCounter = new Map();
+    let wards = wardRows.map((row) => {
+      const partyIdx = partyWardCounter.get(row.party_id) ?? 0;
+      partyWardCounter.set(row.party_id, partyIdx + 1);
+
+      const voterStats = voterStatsByWard.get(row.id);
+      const totalElectors = voterStats?.totalElectors ?? 0;
+      const pendingBloAudit = voterStats?.pendingBloAudit ?? 0;
+      const verifiedRoll = Math.max(0, totalElectors - pendingBloAudit);
+      const slaCompliance =
+        totalElectors > 0
+          ? Number(((verifiedRoll / totalElectors) * 100).toFixed(1))
+          : 100;
+
+      const wardNoStr = String(row.ward_no ?? row.id).trim();
+      const code = /^w-/i.test(wardNoStr)
+        ? wardNoStr.toUpperCase()
+        : /^\d+$/.test(wardNoStr)
+          ? `W-${wardNoStr.padStart(2, '0')}`
+          : `W-${wardNoStr}`;
+
+      const execNames = execByParty.get(row.party_id) ?? [];
+      const eroOfficer = execNames.length > 0 ? execNames[partyIdx % execNames.length] : row.party_name;
+
+      return {
+        id: Number(row.id),
+        wardNo: wardNoStr,
+        code,
+        name: row.ward_name,
+        zone: zones[Math.floor(partyIdx / 8) % zones.length],
+        totalElectors,
+        verifiedRoll,
+        pendingBloAudit,
+        slaCompliance,
+        eroOfficer,
+      };
+    });
+
+    if (zone) {
+      const targetZone = zone.trim().toLowerCase();
+      wards = wards.filter((w) => w.zone.toLowerCase() === targetZone);
+    }
+    if (search) {
+      const q = search.trim().toLowerCase();
+      wards = wards.filter(
+        (w) =>
+          w.name.toLowerCase().includes(q) ||
+          w.wardNo.toLowerCase().includes(q) ||
+          w.code.toLowerCase().includes(q) ||
+          w.zone.toLowerCase().includes(q) ||
+          w.eroOfficer.toLowerCase().includes(q)
+      );
+    }
+
+    return {
+      partyCode: normalizedParty || null,
+      totalWards: wards.length,
+      wards,
+    };
   },
 
   async getDashboardVoterDistribution({ partyCode, wardNo, wardNos } = {}) {
@@ -2141,5 +2500,86 @@ export const voterRepository = {
     } finally {
       connection.release();
     }
+  },
+
+  async getDailyVisitTrend({ role, partyCode, startDate, endDate, executiveId } = {}) {
+    const normalizedParty = normalizePartyCode(partyCode);
+    const conditions = [];
+    const params = [];
+
+    if (role === 'pr_office_executive') {
+      if (normalizedParty) {
+        conditions.push('p.party_code = ?');
+        params.push(normalizedParty);
+      }
+      if (executiveId !== undefined && executiveId !== null) {
+        conditions.push('pov.executive_id = ?');
+        params.push(executiveId);
+      }
+      if (startDate) {
+        conditions.push('pov.visited_at >= ?');
+        params.push(`${startDate} 00:00:00`);
+      }
+      if (endDate) {
+        conditions.push('pov.visited_at <= ?');
+        params.push(`${endDate} 23:59:59`);
+      }
+
+      const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+      const [rows] = await pool.query(
+        `SELECT DAYOFWEEK(pov.visited_at) AS day_num, COUNT(pov.id) AS count
+         FROM pr_office_visits pov
+         INNER JOIN voters v ON v.id = pov.voter_id
+         LEFT JOIN parties p ON p.id = COALESCE(pov.party_id, v.party_id)
+         ${whereClause}
+         GROUP BY DAYOFWEEK(pov.visited_at)`,
+        params
+      );
+
+      const rawCountsByDayNumber = new Map(
+        rows.map((r) => [Number(r.day_num), Number(r.count ?? 0)])
+      );
+      return buildWeekdayTrendPayload({
+        role,
+        visitType: 'pr_office_visit',
+        partyCode: normalizedParty,
+        rawCountsByDayNumber,
+      });
+    }
+
+    if (normalizedParty) {
+      conditions.push('p.party_code = ?');
+      params.push(normalizedParty);
+    }
+    if (startDate) {
+      conditions.push('ev.visited_at >= ?');
+      params.push(`${startDate} 00:00:00`);
+    }
+    if (endDate) {
+      conditions.push('ev.visited_at <= ?');
+      params.push(`${endDate} 23:59:59`);
+    }
+
+    const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const [rows] = await pool.query(
+      `SELECT DAYOFWEEK(ev.visited_at) AS day_num, COUNT(ev.id) AS count
+       FROM event_visits ev
+       INNER JOIN events e ON e.id = ev.event_id
+       INNER JOIN voters v ON v.id = ev.voter_id
+       LEFT JOIN parties p ON p.id = COALESCE(e.party_id, v.party_id)
+       ${whereClause}
+       GROUP BY DAYOFWEEK(ev.visited_at)`,
+      params
+    );
+
+    const rawCountsByDayNumber = new Map(
+      rows.map((r) => [Number(r.day_num), Number(r.count ?? 0)])
+    );
+    return buildWeekdayTrendPayload({
+      role: role || 'event_executive',
+      visitType: 'event_visit',
+      partyCode: normalizedParty,
+      rawCountsByDayNumber,
+    });
   },
 };
