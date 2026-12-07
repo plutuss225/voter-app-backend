@@ -15,6 +15,11 @@ const {
   resolveScrollBatch,
 } = await import('../src/repositories/voter.repository.js');
 const { resolveVoterColorStatus } = await import('../src/constants/voterStatus.js');
+const {
+  formatIndianDateTime,
+  getIndianWeekdayNumber,
+  toIndianDateString,
+} = await import('../src/utils/dateTime.js');
 const { expandBilingualSearchTerms } = await import('../src/utils/transliterate.js');
 
 function createInMemoryRepos() {
@@ -303,10 +308,10 @@ function createInMemoryRepos() {
         if (role === 'pr_office_executive' && executiveId !== undefined && entry.executiveId !== executiveId) {
           continue;
         }
-        const dateStr = entry.visitedAt.toISOString().slice(0, 10);
+        const dateStr = toIndianDateString(entry.visitedAt);
         if (startDate && dateStr < startDate) continue;
         if (endDate && dateStr > endDate) continue;
-        const dayNum = entry.visitedAt.getDay() + 1;
+        const dayNum = getIndianWeekdayNumber(entry.visitedAt);
         rawCountsByDayNumber.set(dayNum, (rawCountsByDayNumber.get(dayNum) ?? 0) + 1);
       }
 
@@ -319,6 +324,7 @@ function createInMemoryRepos() {
     },
     async listPrOfficeVisitsScroll({
       partyCode,
+      voterId,
       search,
       startDate,
       endDate,
@@ -334,8 +340,9 @@ function createInMemoryRepos() {
       const filtered = prOfficeVisits
         .filter((entry) => {
           if (normalizedParty && entry.partyCode !== normalizedParty) return false;
+          if (voterId !== undefined && entry.voterId !== voterId) return false;
           if (executiveId !== undefined && entry.executiveId !== executiveId) return false;
-          const dateStr = entry.visitedAt.toISOString().slice(0, 10);
+          const dateStr = toIndianDateString(entry.visitedAt);
           if (startDate && dateStr < startDate) return false;
           if (endDate && dateStr > endDate) return false;
           if (terms.length > 0) {
@@ -372,7 +379,7 @@ function createInMemoryRepos() {
             total_pr_visit_count: v?.total_pr_visit_count ?? 0,
             pr_visit_reasons: v?.pr_visit_reasons ?? [],
             executiveId: entry.executiveId ?? null,
-            visitedAt: entry.visitedAt.toISOString(),
+            visitedAt: formatIndianDateTime(entry.visitedAt),
           };
         });
 
@@ -388,6 +395,7 @@ function createInMemoryRepos() {
     },
     async listEventVisitsScroll({
       partyCode,
+      voterId,
       search,
       startDate,
       endDate,
@@ -403,8 +411,9 @@ function createInMemoryRepos() {
       const filtered = eventVisitLogs
         .filter((entry) => {
           if (normalizedParty && entry.partyCode !== normalizedParty) return false;
+          if (voterId !== undefined && entry.voterId !== voterId) return false;
           if (eventId !== undefined && entry.eventId !== eventId) return false;
-          const dateStr = entry.visitedAt.toISOString().slice(0, 10);
+          const dateStr = toIndianDateString(entry.visitedAt);
           if (startDate && dateStr < startDate) return false;
           if (endDate && dateStr > endDate) return false;
           if (terms.length > 0) {
@@ -443,7 +452,7 @@ function createInMemoryRepos() {
             wardName: v?.wardName ?? null,
             event_visit_count: v?.event_visit_count ?? 0,
             visited_event_ids: v?.visited_event_ids ?? [],
-            visitedAt: entry.visitedAt.toISOString(),
+            visitedAt: formatIndianDateTime(entry.visitedAt),
           };
         });
 
@@ -1982,7 +1991,7 @@ describe('Field Executive Signup & Signin API', () => {
       ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
     );
     const todayName = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][
-      new Date().getDay()
+      getIndianWeekdayNumber(new Date()) - 1
     ];
     assert.equal(prTrendBody.counts[todayName], 4);
 
@@ -2007,9 +2016,9 @@ describe('Field Executive Signup & Signin API', () => {
 
     // 7g. Scroll-paginated (20 -> 10) visit lists with search & date filters for pr_office_executive and event_executive
     // Seed enough PR office visits and event visits to test 20 -> 10 scroll batching
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = toIndianDateString(new Date());
     const yesterdayDate = new Date(Date.now() - 86_400_000);
-    const yesterdayIso = yesterdayDate.toISOString().slice(0, 10);
+    const yesterdayIso = toIndianDateString(yesterdayDate);
     while (voterRepo.prOfficeVisits.length < 25) {
       voterRepo.prOfficeVisits.push({
         id: voterRepo.prOfficeVisits.length + 1,
@@ -2059,6 +2068,7 @@ describe('Field Executive Signup & Signin API', () => {
     assert.equal(prListPage1.pagination.hasMore, true);
     assert.equal(prListPage1.pagination.nextOffset, 20);
     assert.equal(prListPage1.pagination.nextLimit, 10);
+    assert.match(prListPage1.data[0].visitedAt, /\d{2}\s+[A-Za-z]{3}\s+\d{4},\s+\d{2}:\d{2}\s+[ap]m/i);
 
     const prListPage2Res = await fetch(
       `${baseUrl}/api/field-executives/pr-visits?page=2`,
@@ -2128,6 +2138,62 @@ describe('Field Executive Signup & Signin API', () => {
     const evSearchBody = await evSearchRes.json();
     assert.ok(evSearchBody.data.length > 0);
     assert.ok(evSearchBody.data.every((item) => item.eventName === 'Ward 24 Townhall'));
+    assert.match(evSearchBody.data[0].visitedAt, /\d{2}\s+[A-Za-z]{3}\s+\d{4},\s+\d{2}:\d{2}\s+[ap]m/i);
+
+    // 7h. PR office visit list by voter ID (GET /voters/:id/pr-office-visits & ?voterId=)
+    const secondPartyVoter = voterRepo.rows.find((v) => v.partyCode === 'PTY-DL-01' && v.id !== targetVoter.id);
+    assert.ok(secondPartyVoter);
+
+    const byVoterRes = await fetch(
+      `${baseUrl}/api/staff/voters/${targetVoter.id}/pr-office-visits`,
+      { headers: { Authorization: `Bearer ${prToken}` } },
+    );
+    assert.equal(byVoterRes.status, 200);
+    const byVoterBody = await byVoterRes.json();
+    assert.equal(byVoterBody.voterId, targetVoter.id);
+    assert.equal(byVoterBody.visits.length, 20);
+    assert.equal(byVoterBody.pagination.total, 25);
+    assert.equal(byVoterBody.pagination.hasMore, true);
+
+    const emptyVoterPrRes = await fetch(
+      `${baseUrl}/api/field-executives/voters/${secondPartyVoter.id}/pr-visits`,
+      { headers: { Authorization: `Bearer ${prToken}` } },
+    );
+    assert.equal(emptyVoterPrRes.status, 200);
+    const emptyVoterPrBody = await emptyVoterPrRes.json();
+    assert.equal(emptyVoterPrBody.visits.length, 0);
+
+    const queryVoterPrRes = await fetch(
+      `${baseUrl}/api/staff/pr-office-visits?voterId=${targetVoter.id}&page=2`,
+      { headers: { Authorization: `Bearer ${prToken}` } },
+    );
+    assert.equal(queryVoterPrRes.status, 200);
+    assert.equal((await queryVoterPrRes.json()).data.length, 5);
+
+    assert.equal(
+      (
+        await fetch(`${baseUrl}/api/staff/voters/${targetVoter.id}/pr-office-visits`, {
+          headers: { Authorization: `Bearer ${staffSigninBody.token}` },
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await fetch(`${baseUrl}/api/staff/voters/${otherPartyTarget.id}/pr-office-visits`, {
+          headers: { Authorization: `Bearer ${prToken}` },
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await fetch(`${baseUrl}/api/staff/voters/999999/pr-office-visits`, {
+          headers: { Authorization: `Bearer ${prToken}` },
+        })
+      ).status,
+      404,
+    );
 
     // 8. Admin updates a staff member's role via PATCH /api/admin/staff/:id/role
     const updateRoleRes = await fetch(
@@ -2190,6 +2256,8 @@ describe('Field Executive Signup & Signin API', () => {
     assert.ok(spec.paths['/api/field-executives/reports/daily-visits-trend']);
     assert.ok(spec.paths['/api/staff/pr-office-visits']);
     assert.ok(spec.paths['/api/field-executives/pr-office-visits']);
+    assert.ok(spec.paths['/api/staff/voters/{id}/pr-office-visits']);
+    assert.ok(spec.paths['/api/field-executives/voters/{id}/pr-office-visits']);
     assert.ok(spec.paths['/api/staff/event-visits']);
     assert.ok(spec.paths['/api/field-executives/event-visits']);
     assert.ok(spec.paths['/api/field-executives/reports/ward-progress']);

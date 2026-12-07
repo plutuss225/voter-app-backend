@@ -1,6 +1,7 @@
 import { pool } from '../config/db.js';
 import { DEFAULT_STAFF_ROLE } from '../constants/staffRoles.js';
 import { buildStatusColorCounts } from '../constants/voterStatus.js';
+import { formatIndianDateTime } from '../utils/dateTime.js';
 import { escapeLikePattern } from '../utils/partyScope.js';
 import {
   buildPaginationMeta,
@@ -21,8 +22,8 @@ export function toPublicFieldExecutive(row) {
     role: row.role || DEFAULT_STAFF_ROLE,
     isActive: Boolean(row.is_active),
     status: row.is_active ? 'active' : 'inactive',
-    lastLoginAt: row.last_login_at ?? null,
-    createdAt: row.created_at ?? null,
+    lastLoginAt: formatIndianDateTime(row.last_login_at),
+    createdAt: formatIndianDateTime(row.created_at),
   };
 
   if (row.visited_voters_count !== undefined) {

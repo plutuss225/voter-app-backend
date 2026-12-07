@@ -1,4 +1,5 @@
 import { pool } from '../config/db.js';
+import { formatIndianDateTime } from '../utils/dateTime.js';
 import {
   buildPaginationMeta,
   normalizePartyCode,
@@ -25,8 +26,8 @@ export function toPublicBooth(row) {
     isActive: Boolean(row.is_active),
     familyCount: Number(row.family_count ?? 0),
     voterCount: Number(row.voter_count ?? 0),
-    createdAt: row.created_at ?? null,
-    updatedAt: row.updated_at ?? null,
+    createdAt: formatIndianDateTime(row.created_at),
+    updatedAt: formatIndianDateTime(row.updated_at),
   };
 }
 

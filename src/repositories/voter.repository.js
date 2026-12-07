@@ -5,6 +5,7 @@ import {
   buildVoterDistributionSegments,
   resolveVoterColorStatus,
 } from '../constants/voterStatus.js';
+import { formatIndianDateTime, sqlIndianTimestampExpr } from '../utils/dateTime.js';
 import { expandBilingualSearchTerms } from '../utils/transliterate.js';
 import { escapeLikePattern } from '../utils/partyScope.js';
 
@@ -122,7 +123,7 @@ export function toPublicParty(row, counts = {}) {
     city: row.city,
     state: row.state,
     isActive: Boolean(row.is_active),
-    createdAt: row.created_at ?? null,
+    createdAt: formatIndianDateTime(row.created_at),
   };
   if (counts.wardCount !== undefined) party.wardCount = Number(counts.wardCount);
   if (counts.familyCount !== undefined) party.familyCount = Number(counts.familyCount);
@@ -146,7 +147,7 @@ export function toPublicWard(row) {
     pincode: row.pincode,
     familyCount: Number(row.family_count ?? 0),
     voterCount: Number(row.voter_count ?? 0),
-    createdAt: row.created_at ?? null,
+    createdAt: formatIndianDateTime(row.created_at),
   };
 }
 
@@ -167,7 +168,7 @@ export function toPublicFamily(row, memberCount) {
     city: row.city,
     state: row.state,
     pincode: row.pincode,
-    createdAt: row.created_at ?? null,
+    createdAt: formatIndianDateTime(row.created_at),
   };
   if (memberCount !== undefined) {
     family.memberCount = Number(memberCount);
@@ -321,12 +322,12 @@ export function toPublicVoter(row) {
     isShifted: row.voter_condition === 'shifted',
     isDead: row.voter_condition === 'dead',
     visitedByExecutiveId: row.visited_by_executive_id ?? null,
-    visitedAt: row.visited_at ?? null,
+    visitedAt: formatIndianDateTime(row.visited_at),
     total_pr_visit_count: Number(row.total_pr_visit_count ?? 0),
     pr_visit_reasons: parsePrVisitReasons(row.pr_visit_reasons),
     event_visit_count: Number(row.event_visit_count ?? 0),
     visited_event_ids: parseVisitedEventIds(row.visited_event_ids),
-    createdAt: row.created_at ?? null,
+    createdAt: formatIndianDateTime(row.created_at),
   };
 
   if (row.family_code !== undefined) {
@@ -969,13 +970,16 @@ export const voterRepository = {
       conditions.push(`f.ward_no IN (${normalizedWards.map(() => '?').join(', ')})`);
       params.push(...normalizedWards);
     }
-    if (startDate) {
-      conditions.push('COALESCE(v.visited_at, v.created_at) >= ?');
-      params.push(`${startDate} 00:00:00`);
-    }
-    if (endDate) {
-      conditions.push('COALESCE(v.visited_at, v.created_at) <= ?');
-      params.push(`${endDate} 23:59:59`);
+    if (startDate || endDate) {
+      const istVoterActivityExpr = sqlIndianTimestampExpr('COALESCE(v.visited_at, v.created_at)');
+      if (startDate) {
+        conditions.push(`${istVoterActivityExpr} >= ?`);
+        params.push(`${startDate} 00:00:00`);
+      }
+      if (endDate) {
+        conditions.push(`${istVoterActivityExpr} <= ?`);
+        params.push(`${endDate} 23:59:59`);
+      }
     }
     if (colorCode) {
       conditions.push('v.color_code = ?');
@@ -1419,8 +1423,8 @@ export const voterRepository = {
       moreInfo1: r.more_info_1 ?? null,
       moreInfo2: r.more_info_2 ?? null,
       moreInfo3: r.more_info_3 ?? null,
-      createdAt: r.created_at ?? null,
-      updatedAt: r.updated_at ?? null,
+      createdAt: formatIndianDateTime(r.created_at),
+      updatedAt: formatIndianDateTime(r.updated_at),
     };
   },
 
@@ -1445,8 +1449,8 @@ export const voterRepository = {
       moreInfo1: r.more_info_1 ?? null,
       moreInfo2: r.more_info_2 ?? null,
       moreInfo3: r.more_info_3 ?? null,
-      createdAt: r.created_at ?? null,
-      updatedAt: r.updated_at ?? null,
+      createdAt: formatIndianDateTime(r.created_at),
+      updatedAt: formatIndianDateTime(r.updated_at),
     }));
   },
 
@@ -1518,8 +1522,8 @@ export const voterRepository = {
       moreInfo1: r.more_info_1 ?? null,
       moreInfo2: r.more_info_2 ?? null,
       moreInfo3: r.more_info_3 ?? null,
-      createdAt: r.created_at ?? null,
-      updatedAt: r.updated_at ?? null,
+      createdAt: formatIndianDateTime(r.created_at),
+      updatedAt: formatIndianDateTime(r.updated_at),
     }));
 
     return {
@@ -2508,6 +2512,7 @@ export const voterRepository = {
     const params = [];
 
     if (role === 'pr_office_executive') {
+      const istVisitedAtExpr = sqlIndianTimestampExpr('pov.visited_at');
       if (normalizedParty) {
         conditions.push('p.party_code = ?');
         params.push(normalizedParty);
@@ -2517,22 +2522,22 @@ export const voterRepository = {
         params.push(executiveId);
       }
       if (startDate) {
-        conditions.push('pov.visited_at >= ?');
+        conditions.push(`${istVisitedAtExpr} >= ?`);
         params.push(`${startDate} 00:00:00`);
       }
       if (endDate) {
-        conditions.push('pov.visited_at <= ?');
+        conditions.push(`${istVisitedAtExpr} <= ?`);
         params.push(`${endDate} 23:59:59`);
       }
 
       const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
       const [rows] = await pool.query(
-        `SELECT DAYOFWEEK(pov.visited_at) AS day_num, COUNT(pov.id) AS count
+        `SELECT DAYOFWEEK(${istVisitedAtExpr}) AS day_num, COUNT(pov.id) AS count
          FROM pr_office_visits pov
          INNER JOIN voters v ON v.id = pov.voter_id
          LEFT JOIN parties p ON p.id = COALESCE(pov.party_id, v.party_id)
          ${whereClause}
-         GROUP BY DAYOFWEEK(pov.visited_at)`,
+         GROUP BY DAYOFWEEK(${istVisitedAtExpr})`,
         params
       );
 
@@ -2547,28 +2552,29 @@ export const voterRepository = {
       });
     }
 
+    const istEventVisitedAtExpr = sqlIndianTimestampExpr('ev.visited_at');
     if (normalizedParty) {
       conditions.push('p.party_code = ?');
       params.push(normalizedParty);
     }
     if (startDate) {
-      conditions.push('ev.visited_at >= ?');
+      conditions.push(`${istEventVisitedAtExpr} >= ?`);
       params.push(`${startDate} 00:00:00`);
     }
     if (endDate) {
-      conditions.push('ev.visited_at <= ?');
+      conditions.push(`${istEventVisitedAtExpr} <= ?`);
       params.push(`${endDate} 23:59:59`);
     }
 
     const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
     const [rows] = await pool.query(
-      `SELECT DAYOFWEEK(ev.visited_at) AS day_num, COUNT(ev.id) AS count
+      `SELECT DAYOFWEEK(${istEventVisitedAtExpr}) AS day_num, COUNT(ev.id) AS count
        FROM event_visits ev
        INNER JOIN events e ON e.id = ev.event_id
        INNER JOIN voters v ON v.id = ev.voter_id
        LEFT JOIN parties p ON p.id = COALESCE(e.party_id, v.party_id)
        ${whereClause}
-       GROUP BY DAYOFWEEK(ev.visited_at)`,
+       GROUP BY DAYOFWEEK(${istEventVisitedAtExpr})`,
       params
     );
 
@@ -2603,13 +2609,16 @@ export const voterRepository = {
     const allConditions = [...conditions];
     const allParams = [...params];
 
-    if (startDate) {
-      allConditions.push(`${dateColumn} >= ?`);
-      allParams.push(`${startDate} 00:00:00`);
-    }
-    if (endDate) {
-      allConditions.push(`${dateColumn} <= ?`);
-      allParams.push(`${endDate} 23:59:59`);
+    if (startDate || endDate) {
+      const istDateExpr = sqlIndianTimestampExpr(dateColumn);
+      if (startDate) {
+        allConditions.push(`${istDateExpr} >= ?`);
+        allParams.push(`${startDate} 00:00:00`);
+      }
+      if (endDate) {
+        allConditions.push(`${istDateExpr} <= ?`);
+        allParams.push(`${endDate} 23:59:59`);
+      }
     }
     if (search && searchColumns.length > 0) {
       const searchTerms = expandBilingualSearchTerms(search);
@@ -2654,6 +2663,7 @@ export const voterRepository = {
 
   async listPrOfficeVisitsScroll({
     partyCode,
+    voterId,
     search,
     startDate,
     endDate,
@@ -2669,6 +2679,10 @@ export const voterRepository = {
     if (normalizedParty) {
       conditions.push('p.party_code = ?');
       params.push(normalizedParty);
+    }
+    if (voterId !== undefined && voterId !== null) {
+      conditions.push('pov.voter_id = ?');
+      params.push(voterId);
     }
     if (executiveId !== undefined && executiveId !== null) {
       conditions.push('pov.executive_id = ?');
@@ -2731,13 +2745,14 @@ export const voterRepository = {
         pr_visit_reasons: parsePrVisitReasons(r.pr_visit_reasons),
         executiveId: r.executive_id ?? null,
         executiveName: r.executive_name ?? null,
-        visitedAt: r.visited_at ?? null,
+        visitedAt: formatIndianDateTime(r.visited_at),
       }),
     });
   },
 
   async listEventVisitsScroll({
     partyCode,
+    voterId,
     search,
     startDate,
     endDate,
@@ -2753,6 +2768,10 @@ export const voterRepository = {
     if (normalizedParty) {
       conditions.push('p.party_code = ?');
       params.push(normalizedParty);
+    }
+    if (voterId !== undefined && voterId !== null) {
+      conditions.push('ev.voter_id = ?');
+      params.push(voterId);
     }
     if (eventId !== undefined && eventId !== null) {
       conditions.push('ev.event_id = ?');
@@ -2803,7 +2822,7 @@ export const voterRepository = {
         eventName: r.event_name,
         place: r.place ?? null,
         location: r.location ?? null,
-        eventDate: r.event_date ?? null,
+        eventDate: formatIndianDateTime(r.event_date),
         voterId: r.voter_id,
         partyCode: r.party_code ?? null,
         epicNumber: r.epic_number,
@@ -2818,7 +2837,7 @@ export const voterRepository = {
         addressLine: r.address_line ?? null,
         event_visit_count: Number(r.event_visit_count ?? 0),
         visited_event_ids: parseVisitedEventIds(r.visited_event_ids),
-        visitedAt: r.visited_at ?? null,
+        visitedAt: formatIndianDateTime(r.visited_at),
       }),
     });
   },

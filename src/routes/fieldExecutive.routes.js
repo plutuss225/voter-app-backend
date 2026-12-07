@@ -1809,6 +1809,11 @@ export function createFieldExecutiveRouter(
    *       - BearerAuth: []
    *     parameters:
    *       - in: query
+   *         name: voterId
+   *         schema:
+   *           type: integer
+   *         description: Optional voter ID filter
+   *       - in: query
    *         name: search
    *         schema:
    *           type: string
@@ -1879,6 +1884,14 @@ export function createFieldExecutiveRouter(
     const filters = parseDateAndSearchQueryFilters(req, res);
     if (!filters) return undefined;
 
+    let voterId;
+    if (req.query.voterId !== undefined && String(req.query.voterId).trim() !== '') {
+      voterId = parsePositiveInt(req.query.voterId);
+      if (!voterId) {
+        return res.status(400).json({ error: 'voterId must be a positive integer' });
+      }
+    }
+
     let mine;
     if (req.query.mine !== undefined && String(req.query.mine).trim() !== '') {
       mine = parseOptionalBoolean(req.query.mine);
@@ -1889,6 +1902,7 @@ export function createFieldExecutiveRouter(
 
     const result = await voterRepo.listPrOfficeVisitsScroll({
       partyCode: req.fieldExecutive.partyCode,
+      voterId,
       ...filters,
       executiveId: mine ? req.fieldExecutive.id : undefined,
       ...scroll,
@@ -1901,6 +1915,128 @@ export function createFieldExecutiveRouter(
 
   /**
    * @openapi
+   * /api/staff/voters/{id}/pr-office-visits:
+   *   get:
+   *     summary: Get PR office visit list for a voter by voter ID (PR Office Executive only)
+   *     description: Returns scroll-paginated PR office visits (20 first, then batches of 10) with reasons for the specified voter ID, supporting search and date/startDate/endDate filters.
+   *     tags: [Staff, Field Executives]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: path
+   *         name: id
+   *         required: true
+   *         schema:
+   *           type: integer
+   *       - in: query
+   *         name: search
+   *         schema:
+   *           type: string
+   *       - in: query
+   *         name: date
+   *         schema:
+   *           type: string
+   *           format: date
+   *       - in: query
+   *         name: startDate
+   *         schema:
+   *           type: string
+   *           format: date
+   *       - in: query
+   *         name: endDate
+   *         schema:
+   *           type: string
+   *           format: date
+   *       - in: query
+   *         name: page
+   *         schema:
+   *           type: integer
+   *           default: 1
+   *       - in: query
+   *         name: offset
+   *         schema:
+   *           type: integer
+   *       - in: query
+   *         name: limit
+   *         schema:
+   *           type: integer
+   *     responses:
+   *       200:
+   *         description: Voter summary and scroll-paginated PR office visits with reasons
+   *       400:
+   *         description: Invalid voter ID or query parameter
+   *       401:
+   *         description: Unauthorized
+   *       403:
+   *         description: Forbidden (not pr_office_executive or cross-party voter)
+   *       404:
+   *         description: Voter not found
+   * /api/field-executives/voters/{id}/pr-office-visits:
+   *   get:
+   *     summary: Get PR office visit list for a voter by voter ID (PR Office Executive only)
+   *     tags: [Field Executives, Staff]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: path
+   *         name: id
+   *         required: true
+   *         schema:
+   *           type: integer
+   *     responses:
+   *       200:
+   *         description: Voter summary and scroll-paginated PR office visits with reasons
+   */
+  async function handleGetVoterPrOfficeVisits(req, res) {
+    if (req.fieldExecutive?.role !== 'pr_office_executive') {
+      return res.status(403).json({
+        error: 'Access denied: only pr_office_executive can view voter PR office visits',
+      });
+    }
+
+    const voterId = parsePositiveInt(req.params.id);
+    if (!voterId) {
+      return res.status(400).json({ error: 'Valid numeric voter ID is required' });
+    }
+
+    const scroll = parseScrollPaginationParams(req, res);
+    if (!scroll) return undefined;
+
+    const filters = parseDateAndSearchQueryFilters(req, res);
+    if (!filters) return undefined;
+
+    const existing = await voterRepo.findVoterById(voterId);
+    if (!existing) {
+      return res.status(404).json({ error: 'Voter not found' });
+    }
+    if (!ensureResourceMatchesActorParty(req, res, existing.partyCode)) {
+      return undefined;
+    }
+
+    const result = await voterRepo.listPrOfficeVisitsScroll({
+      partyCode: req.fieldExecutive.partyCode,
+      voterId,
+      ...filters,
+      ...scroll,
+    });
+
+    return res.json({
+      voterId: existing.id,
+      epicNumber: existing.epicNumber,
+      fullName: existing.fullName,
+      total_pr_visit_count: existing.total_pr_visit_count ?? result.pagination.total,
+      pr_visit_reasons: existing.pr_visit_reasons ?? [],
+      visits: result.data,
+      data: result.data,
+      pagination: result.pagination,
+    });
+  }
+
+  router.get('/voters/:id/pr-office-visits', authenticateFieldExecutive, handleGetVoterPrOfficeVisits);
+  router.get('/voters/:id/pr-visits', authenticateFieldExecutive, handleGetVoterPrOfficeVisits);
+
+  /**
+   * @openapi
    * /api/staff/event-visits:
    *   get:
    *     summary: List event visits with voter and event details (Event Executive only)
@@ -1909,6 +2045,11 @@ export function createFieldExecutiveRouter(
    *     security:
    *       - BearerAuth: []
    *     parameters:
+   *       - in: query
+   *         name: voterId
+   *         schema:
+   *           type: integer
+   *         description: Optional voter ID filter
    *       - in: query
    *         name: search
    *         schema:
@@ -1978,6 +2119,14 @@ export function createFieldExecutiveRouter(
     const filters = parseDateAndSearchQueryFilters(req, res);
     if (!filters) return undefined;
 
+    let voterId;
+    if (req.query.voterId !== undefined && String(req.query.voterId).trim() !== '') {
+      voterId = parsePositiveInt(req.query.voterId);
+      if (!voterId) {
+        return res.status(400).json({ error: 'voterId must be a positive integer' });
+      }
+    }
+
     let eventId;
     if (req.query.eventId !== undefined && String(req.query.eventId).trim() !== '') {
       eventId = parsePositiveInt(req.query.eventId);
@@ -1988,6 +2137,7 @@ export function createFieldExecutiveRouter(
 
     const result = await voterRepo.listEventVisitsScroll({
       partyCode: req.fieldExecutive.partyCode,
+      voterId,
       ...filters,
       eventId,
       ...scroll,
@@ -2007,6 +2157,11 @@ export function createFieldExecutiveRouter(
    *     security:
    *       - BearerAuth: []
    *     parameters:
+   *       - in: query
+   *         name: voterId
+   *         schema:
+   *           type: integer
+   *         description: Optional voter ID filter
    *       - in: query
    *         name: search
    *         schema:
@@ -2042,6 +2197,11 @@ export function createFieldExecutiveRouter(
    *     security:
    *       - BearerAuth: []
    *     parameters:
+   *       - in: query
+   *         name: voterId
+   *         schema:
+   *           type: integer
+   *         description: Optional voter ID filter
    *       - in: query
    *         name: search
    *         schema:

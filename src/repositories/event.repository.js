@@ -1,25 +1,11 @@
 import { pool } from '../config/db.js';
+import { formatIndianDateTime } from '../utils/dateTime.js';
 import { escapeLikePattern } from '../utils/partyScope.js';
 import {
   buildPaginationMeta,
   normalizePartyCode,
   recordVoterEventVisitOnConnection,
 } from './voter.repository.js';
-
-function formatIndianDateTime(value) {
-  if (!value) return null;
-  const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) return String(value);
-  return new Intl.DateTimeFormat('en-IN', {
-    timeZone: 'Asia/Kolkata',
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: true,
-  }).format(date);
-}
 
 export function toPublicEvent(row) {
   if (!row) return null;
@@ -224,7 +210,7 @@ export const eventRepository = {
       eventId: Number(row?.event_id ?? eventId),
       voterId: Number(row?.voter_id ?? voterId),
       isVisited: true,
-      visitedAt: row?.visited_at ?? new Date().toISOString(),
+      visitedAt: formatIndianDateTime(row?.visited_at ?? new Date()),
       event_visit_count: recorded?.event_visit_count ?? 1,
       visited_event_ids: recorded?.visited_event_ids ?? [Number(eventId)],
     };
