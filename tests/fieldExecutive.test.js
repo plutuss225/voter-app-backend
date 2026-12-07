@@ -260,9 +260,11 @@ function createInMemoryRepos() {
       }
       voter.total_pr_visit_count = (voter.total_pr_visit_count ?? 0) + 1;
       prOfficeVisits.push({
+        id: prOfficeVisits.length + 1,
         voterId: voter.id,
         partyCode: voter.partyCode,
         executiveId,
+        reason: typeof reason === 'string' && reason.trim() ? reason.trim() : null,
         visitedAt: new Date(),
       });
       return this.findVoterWithFamilyById(id);
@@ -281,6 +283,7 @@ function createInMemoryRepos() {
           voter.visited_event_ids.push(numericEventId);
           voter.event_visit_count = (voter.event_visit_count ?? 0) + 1;
           eventVisitLogs.push({
+            id: eventVisitLogs.length + 1,
             voterId: voter.id,
             eventId: numericEventId,
             partyCode: voter.partyCode,
@@ -313,6 +316,146 @@ function createInMemoryRepos() {
         partyCode: normalizedParty,
         rawCountsByDayNumber,
       });
+    },
+    async listPrOfficeVisitsScroll({
+      partyCode,
+      search,
+      startDate,
+      endDate,
+      executiveId,
+      page,
+      offset,
+      limit,
+    } = {}) {
+      const normalizedParty = normalizePartyCode(partyCode);
+      const batch = resolveScrollBatch({ page, offset, limit });
+      const terms = search ? expandBilingualSearchTerms(search).map((t) => t.toLowerCase()) : [];
+
+      const filtered = prOfficeVisits
+        .filter((entry) => {
+          if (normalizedParty && entry.partyCode !== normalizedParty) return false;
+          if (executiveId !== undefined && entry.executiveId !== executiveId) return false;
+          const dateStr = entry.visitedAt.toISOString().slice(0, 10);
+          if (startDate && dateStr < startDate) return false;
+          if (endDate && dateStr > endDate) return false;
+          if (terms.length > 0) {
+            const v = voters.find((item) => item.id === entry.voterId);
+            const haystack = [
+              entry.reason,
+              v?.fullName,
+              v?.epicNumber,
+              v?.mobile,
+              v?.family?.familyCode,
+              v?.wardNo,
+              v?.wardName,
+            ]
+              .filter(Boolean)
+              .join(' ')
+              .toLowerCase();
+            if (!terms.some((t) => haystack.includes(t))) return false;
+          }
+          return true;
+        })
+        .sort((a, b) => b.visitedAt - a.visitedAt || b.id - a.id)
+        .map((entry) => {
+          const v = voters.find((item) => item.id === entry.voterId);
+          return {
+            id: entry.id,
+            voterId: entry.voterId,
+            partyCode: entry.partyCode,
+            epicNumber: v?.epicNumber,
+            fullName: v?.fullName,
+            mobile: v?.mobile ?? null,
+            wardNo: v?.wardNo ?? null,
+            wardName: v?.wardName ?? null,
+            reason: entry.reason ?? null,
+            total_pr_visit_count: v?.total_pr_visit_count ?? 0,
+            pr_visit_reasons: v?.pr_visit_reasons ?? [],
+            executiveId: entry.executiveId ?? null,
+            visitedAt: entry.visitedAt.toISOString(),
+          };
+        });
+
+      const slice = filtered.slice(batch.offset, batch.offset + batch.limit);
+      return {
+        data: slice,
+        pagination: buildScrollPaginationMeta({
+          ...batch,
+          total: filtered.length,
+          returnedCount: slice.length,
+        }),
+      };
+    },
+    async listEventVisitsScroll({
+      partyCode,
+      search,
+      startDate,
+      endDate,
+      eventId,
+      page,
+      offset,
+      limit,
+    } = {}) {
+      const normalizedParty = normalizePartyCode(partyCode);
+      const batch = resolveScrollBatch({ page, offset, limit });
+      const terms = search ? expandBilingualSearchTerms(search).map((t) => t.toLowerCase()) : [];
+
+      const filtered = eventVisitLogs
+        .filter((entry) => {
+          if (normalizedParty && entry.partyCode !== normalizedParty) return false;
+          if (eventId !== undefined && entry.eventId !== eventId) return false;
+          const dateStr = entry.visitedAt.toISOString().slice(0, 10);
+          if (startDate && dateStr < startDate) return false;
+          if (endDate && dateStr > endDate) return false;
+          if (terms.length > 0) {
+            const v = voters.find((item) => item.id === entry.voterId);
+            const ev = events.find((item) => item.id === entry.eventId);
+            const haystack = [
+              ev?.eventName,
+              v?.fullName,
+              v?.epicNumber,
+              v?.mobile,
+              v?.family?.familyCode,
+              v?.wardNo,
+              v?.wardName,
+            ]
+              .filter(Boolean)
+              .join(' ')
+              .toLowerCase();
+            if (!terms.some((t) => haystack.includes(t))) return false;
+          }
+          return true;
+        })
+        .sort((a, b) => b.visitedAt - a.visitedAt || b.id - a.id)
+        .map((entry) => {
+          const v = voters.find((item) => item.id === entry.voterId);
+          const ev = events.find((item) => item.id === entry.eventId);
+          return {
+            id: entry.id,
+            eventId: entry.eventId,
+            eventName: ev?.eventName ?? null,
+            voterId: entry.voterId,
+            partyCode: entry.partyCode,
+            epicNumber: v?.epicNumber,
+            fullName: v?.fullName,
+            mobile: v?.mobile ?? null,
+            wardNo: v?.wardNo ?? null,
+            wardName: v?.wardName ?? null,
+            event_visit_count: v?.event_visit_count ?? 0,
+            visited_event_ids: v?.visited_event_ids ?? [],
+            visitedAt: entry.visitedAt.toISOString(),
+          };
+        });
+
+      const slice = filtered.slice(batch.offset, batch.offset + batch.limit);
+      return {
+        data: slice,
+        pagination: buildScrollPaginationMeta({
+          ...batch,
+          total: filtered.length,
+          returnedCount: slice.length,
+        }),
+      };
     },
     async createMismatchRecord(payload) {
       return { id: 1, ...payload, createdAt: new Date().toISOString() };
@@ -1862,6 +2005,130 @@ describe('Field Executive Signup & Signin API', () => {
     );
     assert.equal(badDateTrendRes.status, 400);
 
+    // 7g. Scroll-paginated (20 -> 10) visit lists with search & date filters for pr_office_executive and event_executive
+    // Seed enough PR office visits and event visits to test 20 -> 10 scroll batching
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const yesterdayDate = new Date(Date.now() - 86_400_000);
+    const yesterdayIso = yesterdayDate.toISOString().slice(0, 10);
+    while (voterRepo.prOfficeVisits.length < 25) {
+      voterRepo.prOfficeVisits.push({
+        id: voterRepo.prOfficeVisits.length + 1,
+        voterId: targetVoter.id,
+        partyCode: 'PTY-DL-01',
+        executiveId: prSignupBody.fieldExecutive.id,
+        reason: `Batch Reason ${voterRepo.prOfficeVisits.length + 1}`,
+        visitedAt: voterRepo.prOfficeVisits.length === 4 ? yesterdayDate : new Date(),
+      });
+    }
+    while (voterRepo.eventVisitLogs.length < 25) {
+      voterRepo.eventVisitLogs.push({
+        id: voterRepo.eventVisitLogs.length + 1,
+        voterId: targetVoter.id,
+        eventId: voterRepo.eventVisitLogs.length % 2 === 0 ? 1 : 2,
+        partyCode: 'PTY-DL-01',
+        visitedAt: voterRepo.eventVisitLogs.length === 2 ? yesterdayDate : new Date(),
+      });
+    }
+
+    // Wrong roles -> 403
+    assert.equal(
+      (
+        await fetch(`${baseUrl}/api/staff/pr-office-visits`, {
+          headers: { Authorization: `Bearer ${staffSigninBody.token}` },
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await fetch(`${baseUrl}/api/staff/event-visits`, {
+          headers: { Authorization: `Bearer ${prToken}` },
+        })
+      ).status,
+      403,
+    );
+
+    // PR office visits: first load -> 20 items, second scroll load -> 5 remaining (batch size 10)
+    const prListPage1Res = await fetch(`${baseUrl}/api/staff/pr-office-visits`, {
+      headers: { Authorization: `Bearer ${prToken}` },
+    });
+    assert.equal(prListPage1Res.status, 200);
+    const prListPage1 = await prListPage1Res.json();
+    assert.equal(prListPage1.data.length, 20);
+    assert.equal(prListPage1.pagination.limit, 20);
+    assert.equal(prListPage1.pagination.hasMore, true);
+    assert.equal(prListPage1.pagination.nextOffset, 20);
+    assert.equal(prListPage1.pagination.nextLimit, 10);
+
+    const prListPage2Res = await fetch(
+      `${baseUrl}/api/field-executives/pr-visits?page=2`,
+      { headers: { Authorization: `Bearer ${prToken}` } },
+    );
+    assert.equal(prListPage2Res.status, 200);
+    const prListPage2 = await prListPage2Res.json();
+    assert.equal(prListPage2.data.length, 5);
+    assert.equal(prListPage2.pagination.limit, 10);
+    assert.equal(prListPage2.pagination.offset, 20);
+    assert.equal(prListPage2.pagination.hasMore, false);
+
+    // PR search by reason & date filter
+    const prSearchRes = await fetch(
+      `${baseUrl}/api/staff/pr-office-visits?search=${encodeURIComponent('Ration card')}`,
+      { headers: { Authorization: `Bearer ${prToken}` } },
+    );
+    assert.equal(prSearchRes.status, 200);
+    const prSearchBody = await prSearchRes.json();
+    assert.equal(prSearchBody.data.length, 1);
+    assert.equal(prSearchBody.data[0].reason, 'Ration card correction');
+
+    const prYesterdayRes = await fetch(
+      `${baseUrl}/api/staff/pr-office-visits?date=${yesterdayIso}`,
+      { headers: { Authorization: `Bearer ${prToken}` } },
+    );
+    assert.equal(prYesterdayRes.status, 200);
+    assert.equal((await prYesterdayRes.json()).data.length, 1);
+
+    assert.equal(
+      (
+        await fetch(`${baseUrl}/api/staff/pr-office-visits?date=bad-date`, {
+          headers: { Authorization: `Bearer ${prToken}` },
+        })
+      ).status,
+      400,
+    );
+
+    // Event visits: first load -> 20 items, second scroll load -> 5 remaining (batch size 10)
+    const evListPage1Res = await fetch(`${baseUrl}/api/staff/event-visits`, {
+      headers: { Authorization: `Bearer ${staffSigninBody.token}` },
+    });
+    assert.equal(evListPage1Res.status, 200);
+    const evListPage1 = await evListPage1Res.json();
+    assert.equal(evListPage1.data.length, 20);
+    assert.equal(evListPage1.pagination.limit, 20);
+    assert.equal(evListPage1.pagination.hasMore, true);
+    assert.equal(evListPage1.pagination.nextOffset, 20);
+    assert.equal(evListPage1.pagination.nextLimit, 10);
+
+    const evListPage2Res = await fetch(
+      `${baseUrl}/api/field-executives/event-visits?offset=20`,
+      { headers: { Authorization: `Bearer ${staffSigninBody.token}` } },
+    );
+    assert.equal(evListPage2Res.status, 200);
+    const evListPage2 = await evListPage2Res.json();
+    assert.equal(evListPage2.data.length, 5);
+    assert.equal(evListPage2.pagination.limit, 10);
+    assert.equal(evListPage2.pagination.offset, 20);
+
+    // Event search & date filter
+    const evSearchRes = await fetch(
+      `${baseUrl}/api/staff/event-visits?search=Townhall&startDate=${todayIso}&endDate=${todayIso}`,
+      { headers: { Authorization: `Bearer ${staffSigninBody.token}` } },
+    );
+    assert.equal(evSearchRes.status, 200);
+    const evSearchBody = await evSearchRes.json();
+    assert.ok(evSearchBody.data.length > 0);
+    assert.ok(evSearchBody.data.every((item) => item.eventName === 'Ward 24 Townhall'));
+
     // 8. Admin updates a staff member's role via PATCH /api/admin/staff/:id/role
     const updateRoleRes = await fetch(
       `${baseUrl}/api/admin/staff/${prSignupBody.fieldExecutive.id}/role`,
@@ -1921,6 +2188,10 @@ describe('Field Executive Signup & Signin API', () => {
     assert.ok(spec.paths['/api/field-executives/reports/visits-trend']);
     assert.ok(spec.paths['/api/staff/reports/daily-visits-trend']);
     assert.ok(spec.paths['/api/field-executives/reports/daily-visits-trend']);
+    assert.ok(spec.paths['/api/staff/pr-office-visits']);
+    assert.ok(spec.paths['/api/field-executives/pr-office-visits']);
+    assert.ok(spec.paths['/api/staff/event-visits']);
+    assert.ok(spec.paths['/api/field-executives/event-visits']);
     assert.ok(spec.paths['/api/field-executives/reports/ward-progress']);
     assert.ok(spec.paths['/api/staff/roles']);
     assert.ok(spec.paths['/api/staff/events']);

@@ -1735,6 +1735,268 @@ export function createFieldExecutiveRouter(
   router.get('/reports/daily-visits-trend', authenticateFieldExecutive, handleDailyVisitsTrend);
   router.get('/reports/visit-days-trend', authenticateFieldExecutive, handleDailyVisitsTrend);
 
+  function parseScrollPaginationParams(req, res) {
+    let page;
+    if (req.query.page !== undefined && String(req.query.page).trim() !== '') {
+      const parsedPage = parsePositiveInt(req.query.page);
+      if (!parsedPage) {
+        res.status(400).json({ error: 'page must be a positive integer' });
+        return null;
+      }
+      page = parsedPage;
+    }
+
+    let offset;
+    if (req.query.offset !== undefined && String(req.query.offset).trim() !== '') {
+      const rawOffset = String(req.query.offset).trim();
+      const parsedOffset = Number.parseInt(rawOffset, 10);
+      if (!Number.isInteger(parsedOffset) || parsedOffset < 0 || String(parsedOffset) !== rawOffset) {
+        res.status(400).json({ error: 'offset must be a non-negative integer' });
+        return null;
+      }
+      offset = parsedOffset;
+    }
+
+    let limit;
+    if (req.query.limit !== undefined && String(req.query.limit).trim() !== '') {
+      const parsedLimit = parsePositiveInt(req.query.limit);
+      if (!parsedLimit || parsedLimit > 100) {
+        res.status(400).json({ error: 'limit must be an integer between 1 and 100' });
+        return null;
+      }
+      limit = parsedLimit;
+    }
+
+    return { page, offset, limit };
+  }
+
+  function parseDateAndSearchQueryFilters(req, res) {
+    const exactDate = parseOptionalDateFilter(req.query.date, 'date', res);
+    if (exactDate === null) return null;
+
+    let startDate = parseOptionalDateFilter(req.query.startDate ?? req.query.fromDate, 'startDate', res);
+    if (startDate === null) return null;
+
+    let endDate = parseOptionalDateFilter(req.query.endDate ?? req.query.toDate, 'endDate', res);
+    if (endDate === null) return null;
+
+    if (exactDate) {
+      startDate = exactDate;
+      endDate = exactDate;
+    }
+
+    if (startDate && endDate && startDate > endDate) {
+      res.status(400).json({ error: 'startDate must be on or before endDate' });
+      return null;
+    }
+
+    const search =
+      typeof req.query.search === 'string' && req.query.search.trim()
+        ? req.query.search.trim()
+        : undefined;
+
+    return { search, startDate, endDate };
+  }
+
+  /**
+   * @openapi
+   * /api/staff/pr-office-visits:
+   *   get:
+   *     summary: List PR office visits with reasons (PR Office Executive only)
+   *     description: Returns scroll-paginated PR office visits (20 on first load, 10 per subsequent scroll batch) with reason, voter details, search, and date/startDate/endDate filtering.
+   *     tags: [Staff, Field Executives]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: query
+   *         name: search
+   *         schema:
+   *           type: string
+   *         description: Search across reason, voter name, EPIC, mobile, family code, address, ward, or executive name
+   *       - in: query
+   *         name: date
+   *         schema:
+   *           type: string
+   *           format: date
+   *       - in: query
+   *         name: startDate
+   *         schema:
+   *           type: string
+   *           format: date
+   *       - in: query
+   *         name: endDate
+   *         schema:
+   *           type: string
+   *           format: date
+   *       - in: query
+   *         name: mine
+   *         schema:
+   *           type: boolean
+   *       - in: query
+   *         name: page
+   *         schema:
+   *           type: integer
+   *           default: 1
+   *         description: Page 1 returns 20 visits; page 2+ returns batches of 10
+   *       - in: query
+   *         name: offset
+   *         schema:
+   *           type: integer
+   *         description: Explicit scroll offset (0 returns 20; >= 20 defaults to batch of 10)
+   *       - in: query
+   *         name: limit
+   *         schema:
+   *           type: integer
+   *     responses:
+   *       200:
+   *         description: Scroll-paginated PR office visits list
+   *       400:
+   *         description: Invalid query parameter
+   *       401:
+   *         description: Unauthorized
+   *       403:
+   *         description: Forbidden (only pr_office_executive)
+   * /api/field-executives/pr-office-visits:
+   *   get:
+   *     summary: List PR office visits with reasons (PR Office Executive only)
+   *     tags: [Field Executives, Staff]
+   *     security:
+   *       - BearerAuth: []
+   *     responses:
+   *       200:
+   *         description: Scroll-paginated PR office visits list
+   */
+  async function handleListPrOfficeVisits(req, res) {
+    if (req.fieldExecutive?.role !== 'pr_office_executive') {
+      return res.status(403).json({
+        error: 'Access denied: only pr_office_executive can view PR office visits',
+      });
+    }
+
+    const scroll = parseScrollPaginationParams(req, res);
+    if (!scroll) return undefined;
+
+    const filters = parseDateAndSearchQueryFilters(req, res);
+    if (!filters) return undefined;
+
+    let mine;
+    if (req.query.mine !== undefined && String(req.query.mine).trim() !== '') {
+      mine = parseOptionalBoolean(req.query.mine);
+      if (mine === null) {
+        return res.status(400).json({ error: 'mine must be true or false' });
+      }
+    }
+
+    const result = await voterRepo.listPrOfficeVisitsScroll({
+      partyCode: req.fieldExecutive.partyCode,
+      ...filters,
+      executiveId: mine ? req.fieldExecutive.id : undefined,
+      ...scroll,
+    });
+    return res.json(result);
+  }
+
+  router.get('/pr-office-visits', authenticateFieldExecutive, handleListPrOfficeVisits);
+  router.get('/pr-visits', authenticateFieldExecutive, handleListPrOfficeVisits);
+
+  /**
+   * @openapi
+   * /api/staff/event-visits:
+   *   get:
+   *     summary: List event visits with voter and event details (Event Executive only)
+   *     description: Returns scroll-paginated event visits (20 on first load, 10 per subsequent scroll batch) with eventName, voter details, search, and date/startDate/endDate filtering.
+   *     tags: [Staff, Field Executives]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: query
+   *         name: search
+   *         schema:
+   *           type: string
+   *         description: Search across event name, place, location, voter name, EPIC, mobile, family code, address, or ward
+   *       - in: query
+   *         name: eventId
+   *         schema:
+   *           type: integer
+   *       - in: query
+   *         name: date
+   *         schema:
+   *           type: string
+   *           format: date
+   *       - in: query
+   *         name: startDate
+   *         schema:
+   *           type: string
+   *           format: date
+   *       - in: query
+   *         name: endDate
+   *         schema:
+   *           type: string
+   *           format: date
+   *       - in: query
+   *         name: page
+   *         schema:
+   *           type: integer
+   *           default: 1
+   *       - in: query
+   *         name: offset
+   *         schema:
+   *           type: integer
+   *       - in: query
+   *         name: limit
+   *         schema:
+   *           type: integer
+   *     responses:
+   *       200:
+   *         description: Scroll-paginated event visits list
+   *       400:
+   *         description: Invalid query parameter
+   *       401:
+   *         description: Unauthorized
+   *       403:
+   *         description: Forbidden (only event_executive)
+   * /api/field-executives/event-visits:
+   *   get:
+   *     summary: List event visits with voter and event details (Event Executive only)
+   *     tags: [Field Executives, Staff]
+   *     security:
+   *       - BearerAuth: []
+   *     responses:
+   *       200:
+   *         description: Scroll-paginated event visits list
+   */
+  async function handleListEventVisits(req, res) {
+    if (req.fieldExecutive?.role !== 'event_executive') {
+      return res.status(403).json({
+        error: 'Access denied: only event_executive can view event visits',
+      });
+    }
+
+    const scroll = parseScrollPaginationParams(req, res);
+    if (!scroll) return undefined;
+
+    const filters = parseDateAndSearchQueryFilters(req, res);
+    if (!filters) return undefined;
+
+    let eventId;
+    if (req.query.eventId !== undefined && String(req.query.eventId).trim() !== '') {
+      eventId = parsePositiveInt(req.query.eventId);
+      if (!eventId) {
+        return res.status(400).json({ error: 'eventId must be a positive integer' });
+      }
+    }
+
+    const result = await voterRepo.listEventVisitsScroll({
+      partyCode: req.fieldExecutive.partyCode,
+      ...filters,
+      eventId,
+      ...scroll,
+    });
+    return res.json(result);
+  }
+
+  router.get('/event-visits', authenticateFieldExecutive, handleListEventVisits);
+
   /**
    * @openapi
    * /api/staff/events:

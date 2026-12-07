@@ -2582,4 +2582,244 @@ export const voterRepository = {
       rawCountsByDayNumber,
     });
   },
+
+  async queryVisitsScroll({
+    selectSql,
+    fromSql,
+    conditions = [],
+    params = [],
+    searchColumns = [],
+    search,
+    dateColumn,
+    startDate,
+    endDate,
+    orderBy,
+    page,
+    offset,
+    limit,
+    mapRow,
+  }) {
+    const batch = resolveScrollBatch({ page, offset, limit });
+    const allConditions = [...conditions];
+    const allParams = [...params];
+
+    if (startDate) {
+      allConditions.push(`${dateColumn} >= ?`);
+      allParams.push(`${startDate} 00:00:00`);
+    }
+    if (endDate) {
+      allConditions.push(`${dateColumn} <= ?`);
+      allParams.push(`${endDate} 23:59:59`);
+    }
+    if (search && searchColumns.length > 0) {
+      const searchTerms = expandBilingualSearchTerms(search);
+      const perTermClauses = [];
+      for (const rawTerm of searchTerms) {
+        const term = `%${escapeLikePattern(rawTerm)}%`;
+        perTermClauses.push(`(${searchColumns.map((col) => `${col} LIKE ?`).join(' OR ')})`);
+        for (let i = 0; i < searchColumns.length; i += 1) {
+          allParams.push(term);
+        }
+      }
+      if (perTermClauses.length > 0) {
+        allConditions.push(`(${perTermClauses.join(' OR ')})`);
+      }
+    }
+
+    const whereClause = allConditions.length ? `WHERE ${allConditions.join(' AND ')}` : '';
+    const [countRows] = await pool.query(
+      `SELECT COUNT(*) AS total ${fromSql} ${whereClause}`,
+      allParams
+    );
+    const total = Number(countRows[0]?.total ?? 0);
+
+    const [rows] = await pool.query(
+      `SELECT ${selectSql}
+       ${fromSql}
+       ${whereClause}
+       ORDER BY ${orderBy}
+       LIMIT ? OFFSET ?`,
+      [...allParams, batch.limit, batch.offset]
+    );
+
+    return {
+      data: rows.map(mapRow),
+      pagination: buildScrollPaginationMeta({
+        ...batch,
+        total,
+        returnedCount: rows.length,
+      }),
+    };
+  },
+
+  async listPrOfficeVisitsScroll({
+    partyCode,
+    search,
+    startDate,
+    endDate,
+    executiveId,
+    page,
+    offset,
+    limit,
+  } = {}) {
+    const normalizedParty = normalizePartyCode(partyCode);
+    const conditions = [];
+    const params = [];
+
+    if (normalizedParty) {
+      conditions.push('p.party_code = ?');
+      params.push(normalizedParty);
+    }
+    if (executiveId !== undefined && executiveId !== null) {
+      conditions.push('pov.executive_id = ?');
+      params.push(executiveId);
+    }
+
+    return this.queryVisitsScroll({
+      selectSql: `
+        pov.id, pov.voter_id, pov.executive_id, pov.reason, pov.visited_at,
+        p.party_code, v.epic_number, v.full_name, v.mobile, v.gender, v.age,
+        v.total_pr_visit_count, v.pr_visit_reasons,
+        f.family_code, f.head_name, f.address_line, f.ward_no,
+        w.ward_name, fe.name AS executive_name
+      `,
+      fromSql: `
+        FROM pr_office_visits pov
+        INNER JOIN voters v ON v.id = pov.voter_id
+        INNER JOIN families f ON f.id = v.family_id
+        LEFT JOIN parties p ON p.id = COALESCE(pov.party_id, v.party_id)
+        LEFT JOIN wards w ON w.id = v.ward_id
+        LEFT JOIN field_executives fe ON fe.id = pov.executive_id
+      `,
+      conditions,
+      params,
+      searchColumns: [
+        "COALESCE(pov.reason, '')",
+        'v.epic_number',
+        'v.full_name',
+        "COALESCE(v.mobile, '')",
+        'f.family_code',
+        'f.address_line',
+        'f.ward_no',
+        "COALESCE(w.ward_name, '')",
+        "COALESCE(fe.name, '')",
+      ],
+      search,
+      dateColumn: 'pov.visited_at',
+      startDate,
+      endDate,
+      orderBy: 'pov.visited_at DESC, pov.id DESC',
+      page,
+      offset,
+      limit,
+      mapRow: (r) => ({
+        id: r.id,
+        voterId: r.voter_id,
+        partyCode: r.party_code ?? null,
+        epicNumber: r.epic_number,
+        fullName: r.full_name,
+        mobile: r.mobile ?? null,
+        gender: r.gender,
+        age: Number(r.age),
+        wardNo: r.ward_no ?? null,
+        wardName: r.ward_name ?? null,
+        familyCode: r.family_code ?? null,
+        headName: r.head_name ?? null,
+        addressLine: r.address_line ?? null,
+        reason: r.reason ?? null,
+        total_pr_visit_count: Number(r.total_pr_visit_count ?? 0),
+        pr_visit_reasons: parsePrVisitReasons(r.pr_visit_reasons),
+        executiveId: r.executive_id ?? null,
+        executiveName: r.executive_name ?? null,
+        visitedAt: r.visited_at ?? null,
+      }),
+    });
+  },
+
+  async listEventVisitsScroll({
+    partyCode,
+    search,
+    startDate,
+    endDate,
+    eventId,
+    page,
+    offset,
+    limit,
+  } = {}) {
+    const normalizedParty = normalizePartyCode(partyCode);
+    const conditions = [];
+    const params = [];
+
+    if (normalizedParty) {
+      conditions.push('p.party_code = ?');
+      params.push(normalizedParty);
+    }
+    if (eventId !== undefined && eventId !== null) {
+      conditions.push('ev.event_id = ?');
+      params.push(eventId);
+    }
+
+    return this.queryVisitsScroll({
+      selectSql: `
+        ev.id, ev.event_id, ev.voter_id, ev.visited_at,
+        e.event_name, e.place, e.location, e.event_date,
+        p.party_code, v.epic_number, v.full_name, v.mobile, v.gender, v.age,
+        v.event_visit_count, v.visited_event_ids,
+        f.family_code, f.head_name, f.address_line, f.ward_no, w.ward_name
+      `,
+      fromSql: `
+        FROM event_visits ev
+        INNER JOIN events e ON e.id = ev.event_id
+        INNER JOIN voters v ON v.id = ev.voter_id
+        INNER JOIN families f ON f.id = v.family_id
+        LEFT JOIN parties p ON p.id = COALESCE(e.party_id, v.party_id)
+        LEFT JOIN wards w ON w.id = v.ward_id
+      `,
+      conditions,
+      params,
+      searchColumns: [
+        'e.event_name',
+        "COALESCE(e.place, '')",
+        "COALESCE(e.location, '')",
+        'v.epic_number',
+        'v.full_name',
+        "COALESCE(v.mobile, '')",
+        'f.family_code',
+        'f.address_line',
+        'f.ward_no',
+        "COALESCE(w.ward_name, '')",
+      ],
+      search,
+      dateColumn: 'ev.visited_at',
+      startDate,
+      endDate,
+      orderBy: 'ev.visited_at DESC, ev.id DESC',
+      page,
+      offset,
+      limit,
+      mapRow: (r) => ({
+        id: r.id,
+        eventId: r.event_id,
+        eventName: r.event_name,
+        place: r.place ?? null,
+        location: r.location ?? null,
+        eventDate: r.event_date ?? null,
+        voterId: r.voter_id,
+        partyCode: r.party_code ?? null,
+        epicNumber: r.epic_number,
+        fullName: r.full_name,
+        mobile: r.mobile ?? null,
+        gender: r.gender,
+        age: Number(r.age),
+        wardNo: r.ward_no ?? null,
+        wardName: r.ward_name ?? null,
+        familyCode: r.family_code ?? null,
+        headName: r.head_name ?? null,
+        addressLine: r.address_line ?? null,
+        event_visit_count: Number(r.event_visit_count ?? 0),
+        visited_event_ids: parseVisitedEventIds(r.visited_event_ids),
+        visitedAt: r.visited_at ?? null,
+      }),
+    });
+  },
 };
