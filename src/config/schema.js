@@ -90,8 +90,10 @@ export async function initDatabaseSchema() {
       party_id INT UNSIGNED NOT NULL,
       ward_no VARCHAR(30) NOT NULL,
       ward_name VARCHAR(150) NOT NULL,
+      ward_name_mr VARCHAR(200) NULL,
       polling_booth VARCHAR(150) NOT NULL,
       constituency VARCHAR(120) NOT NULL,
+      constituency_mr VARCHAR(200) NULL,
       city VARCHAR(100) NOT NULL,
       state VARCHAR(100) NOT NULL,
       pincode VARCHAR(10) NOT NULL,
@@ -104,6 +106,9 @@ export async function initDatabaseSchema() {
         ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+
+  await ensureColumnExists('wards', 'ward_name_mr', 'VARCHAR(200) NULL AFTER ward_name');
+  await ensureColumnExists('wards', 'constituency_mr', 'VARCHAR(200) NULL AFTER constituency');
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS booths (
@@ -140,8 +145,10 @@ export async function initDatabaseSchema() {
       booth_id INT UNSIGNED NULL,
       family_code VARCHAR(32) NOT NULL UNIQUE,
       head_name VARCHAR(120) NOT NULL,
+      head_name_mr VARCHAR(200) NULL,
       house_no VARCHAR(50) NOT NULL,
       address_line VARCHAR(255) NOT NULL,
+      address_line_mr VARCHAR(300) NULL,
       ward_no VARCHAR(30) NOT NULL,
       polling_booth VARCHAR(150) NOT NULL,
       constituency VARCHAR(120) NOT NULL,
@@ -168,6 +175,8 @@ export async function initDatabaseSchema() {
   await ensureColumnExists('families', 'party_id', 'INT UNSIGNED NULL AFTER id');
   await ensureColumnExists('families', 'ward_id', 'INT UNSIGNED NULL AFTER party_id');
   await ensureColumnExists('families', 'booth_id', 'INT UNSIGNED NULL AFTER ward_id');
+  await ensureColumnExists('families', 'head_name_mr', 'VARCHAR(200) NULL AFTER head_name');
+  await ensureColumnExists('families', 'address_line_mr', 'VARCHAR(300) NULL AFTER address_line');
   await ensureIndexExists('families', 'idx_families_party_id', 'INDEX idx_families_party_id (party_id)');
   await ensureIndexExists('families', 'idx_families_ward_id', 'INDEX idx_families_ward_id (ward_id)');
   await ensureIndexExists('families', 'idx_families_booth_id', 'INDEX idx_families_booth_id (booth_id)');
@@ -219,8 +228,10 @@ export async function initDatabaseSchema() {
       family_id INT UNSIGNED NOT NULL,
       epic_number VARCHAR(20) NOT NULL UNIQUE,
       full_name VARCHAR(150) NOT NULL,
+      full_name_mr VARCHAR(200) NULL,
       relation_type ENUM('Father', 'Mother', 'Husband', 'Wife', 'Other') NOT NULL DEFAULT 'Father',
       relative_name VARCHAR(150) NOT NULL,
+      relative_name_mr VARCHAR(200) NULL,
       relationship_to_head VARCHAR(60) NOT NULL,
       gender ENUM('Male', 'Female', 'Other') NOT NULL,
       age TINYINT UNSIGNED NOT NULL,
@@ -245,6 +256,7 @@ export async function initDatabaseSchema() {
       INDEX idx_voters_ward_id (ward_id),
       INDEX idx_voters_family_id (family_id),
       INDEX idx_voters_full_name (full_name),
+      INDEX idx_voters_full_name_mr (full_name_mr),
       INDEX idx_voters_color_code (color_code),
       INDEX idx_voters_is_vip (is_vip),
       INDEX idx_voters_visited_by_executive_id (visited_by_executive_id),
@@ -266,7 +278,14 @@ export async function initDatabaseSchema() {
   await ensureColumnExists('voters', 'party_id', 'INT UNSIGNED NULL AFTER id');
   await ensureColumnExists('voters', 'ward_id', 'INT UNSIGNED NULL AFTER party_id');
   await ensureColumnExists('voters', 'area', 'VARCHAR(150) NULL AFTER ward_id');
+  await ensureColumnExists('voters', 'full_name_mr', 'VARCHAR(200) NULL AFTER full_name');
+  await ensureColumnExists('voters', 'relative_name_mr', 'VARCHAR(200) NULL AFTER relative_name');
   await ensureIndexExists('voters', 'idx_voters_area', 'INDEX idx_voters_area (area)');
+  await ensureIndexExists(
+    'voters',
+    'idx_voters_full_name_mr',
+    'INDEX idx_voters_full_name_mr (full_name_mr)'
+  );
   await ensureColumnExists(
     'voters',
     'color_code',

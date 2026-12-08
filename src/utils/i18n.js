@@ -254,10 +254,33 @@ export function localizePayload(value, lang = 'en') {
   }
 
   if (lang === 'mr') {
+    // Prefer saved Marathi columns from the database when available
+    const marathiFieldPairs = [
+      ['fullName', 'fullNameMr'],
+      ['voterName', 'voterNameMr'],
+      ['relativeName', 'relativeNameMr'],
+      ['headName', 'headNameMr'],
+      ['addressLine', 'addressLineMr'],
+      ['wardName', 'wardNameMr'],
+      ['constituency', 'constituencyMr'],
+      ['name', 'nameMr'],
+      ['ward', 'wardMr'],
+    ];
+    for (const [primaryField, mrField] of marathiFieldPairs) {
+      if (
+        typeof out[primaryField] === 'string' &&
+        typeof out[mrField] === 'string' &&
+        out[mrField].trim()
+      ) {
+        out[primaryField] = out[mrField].trim();
+      }
+    }
+
     const textFields = [
       'name',
       'partyName',
       'fullName',
+      'voterName',
       'relativeName',
       'wardName',
       'headName',

@@ -134,8 +134,8 @@ export const fieldExecutiveRepository = {
         [id]
       ),
       pool.query(
-        `SELECT v.*, p.party_code, f.family_code, f.head_name, f.house_no, f.address_line,
-                f.ward_no, f.polling_booth, f.constituency, f.city, f.state, f.pincode
+        `SELECT v.*, p.party_code, f.family_code, f.head_name, f.head_name_mr, f.house_no, f.address_line,
+                f.address_line_mr, f.ward_no, f.polling_booth, f.constituency, f.city, f.state, f.pincode
          FROM voters v
          INNER JOIN families f ON f.id = v.family_id
          LEFT JOIN parties p ON p.id = v.party_id

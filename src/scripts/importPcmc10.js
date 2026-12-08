@@ -1,6 +1,6 @@
-import xlsx from 'xlsx';
 import { pool, closeDbPool } from '../config/db.js';
 import { initDatabaseSchema } from '../config/schema.js';
+import { buildFullName, streamXlsxRows } from '../utils/pcmcXlsx.js';
 
 function mapGender(raw) {
   const g = String(raw ?? '').trim().toUpperCase();
@@ -33,10 +33,11 @@ function cleanPhone(raw) {
 }
 
 try {
-  console.log('Reading PCMC10.xlsx...');
-  const wb = xlsx.readFile('PCMC10.xlsx');
-  const ws = wb.Sheets[wb.SheetNames[0]];
-  const rows = xlsx.utils.sheet_to_json(ws, { defval: '' });
+  console.log('Streaming PCMC10.xlsx...');
+  const rows = [];
+  for await (const row of streamXlsxRows('PCMC10.xlsx')) {
+    rows.push(row);
+  }
   console.log(`Loaded ${rows.length} rows from PCMC10.xlsx`);
 
   await initDatabaseSchema();
@@ -46,6 +47,7 @@ try {
   try {
     await conn.query('SET FOREIGN_KEY_CHECKS = 0');
     await conn.query('TRUNCATE TABLE event_visits');
+    await conn.query('TRUNCATE TABLE pr_office_visits');
     await conn.query('TRUNCATE TABLE voters');
     await conn.query('TRUNCATE TABLE families');
     await conn.query('TRUNCATE TABLE booths');
@@ -64,16 +66,26 @@ try {
   );
   const partyId = partyRes.insertId;
 
+  const firstRow = rows[0] ?? {};
+  const wardNameEn = String(firstRow.WARD_NAME_EN || 'Prabhag 10').trim().slice(0, 150) || 'Prabhag 10';
+  const wardNameMr = String(firstRow.WARD_NAME_LOCAL || 'प्रभाग-10').trim().slice(0, 200) || null;
+  const constituencyEn =
+    String(firstRow.ASSEMBLY_NAME_EN || 'Pimpari-Chinchavad Mahanagarapalika').trim().slice(0, 120) ||
+    'Pimpari-Chinchavad Mahanagarapalika';
+  const constituencyMr = String(firstRow.ASSEMBLY_NAME_LOCAL || '').trim().slice(0, 200) || null;
+
   console.log('Creating Ward 10 under Shivsena...');
   const [wardRes] = await pool.query(
-    `INSERT INTO wards (party_id, ward_no, ward_name, polling_booth, constituency, city, state, pincode)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO wards (party_id, ward_no, ward_name, ward_name_mr, polling_booth, constituency, constituency_mr, city, state, pincode)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       partyId,
       '10',
-      'Prabhag 10',
+      wardNameEn,
+      wardNameMr,
       'Pimpri-Chinchwad Ward 10',
-      'Pimpari-Chinchavad Mahanagarapalika',
+      constituencyEn,
+      constituencyMr,
       'Pimpri-Chinchwad',
       'Maharashtra',
       '411018',
@@ -89,21 +101,28 @@ try {
     const partNo = String(row.PART_NO || '1').trim().slice(0, 20);
     const houseNo = String(row.HOUSE_NO || 'N/A').trim().slice(0, 50) || 'N/A';
     const addressLine = String(row.ADDRESS_EN || 'Prabhag 10, Pimpri-Chinchwad').trim().slice(0, 255) || 'Prabhag 10';
+    const addressLineMr = String(row.ADDRESS_LOCAL || '').trim().slice(0, 300) || null;
     const key = `${surname}::${houseNo.toUpperCase()}::${addressLine.toUpperCase()}`;
     if (!familyMap.has(key)) {
-      const fullName = [row.FRST_NAME_EN, row.MIDDLE_NAME_EN, row.LAST_NAME_EN]
-        .map((s) => String(s ?? '').trim())
-        .filter(Boolean)
-        .join(' ')
-        .slice(0, 120) || 'Head';
+      const fullName = buildFullName(row.FRST_NAME_EN, row.MIDDLE_NAME_EN, row.LAST_NAME_EN, {
+        maxLength: 120,
+        fallback: 'Head',
+      });
+      const fullNameMr =
+        buildFullName(row.FIRST_NAME_LOCAL, row.MIDDLE_NAME_LOCAL, row.LAST_NAME_LOCAL, {
+          maxLength: 200,
+          fallback: '',
+        }) || null;
       familyMap.set(key, {
         familyCode: `FAM-10-${famSeq++}`,
         headName: fullName,
+        headNameMr: fullNameMr,
         houseNo,
         addressLine,
+        addressLineMr,
         wardNo: '10',
         pollingBooth: `Part ${partNo}`,
-        constituency: 'Pimpari-Chinchavad Mahanagarapalika',
+        constituency: constituencyEn,
         city: 'Pimpri-Chinchwad',
         state: 'Maharashtra',
         pincode: '411018',
@@ -122,8 +141,10 @@ try {
       wardId,
       f.familyCode,
       f.headName,
+      f.headNameMr,
       f.houseNo,
       f.addressLine,
+      f.addressLineMr,
       f.wardNo,
       f.pollingBooth,
       f.constituency,
@@ -132,8 +153,10 @@ try {
       f.pincode,
     ]);
     await pool.query(
-      `INSERT INTO families (party_id, ward_id, family_code, head_name, house_no, address_line, ward_no, polling_booth, constituency, city, state, pincode)
-       VALUES ?`,
+      `INSERT INTO families (
+         party_id, ward_id, family_code, head_name, head_name_mr, house_no,
+         address_line, address_line_mr, ward_no, polling_booth, constituency, city, state, pincode
+       ) VALUES ?`,
       [values]
     );
   }
@@ -159,12 +182,17 @@ try {
       const addressLine = String(row.ADDRESS_EN || 'Prabhag 10, Pimpri-Chinchwad').trim().slice(0, 255) || 'Prabhag 10';
       const fam = familyMap.get(`${surname}::${houseNo.toUpperCase()}::${addressLine.toUpperCase()}`);
       const familyId = familyIdByCode.get(fam.familyCode);
-      const fullName = [row.FRST_NAME_EN, row.MIDDLE_NAME_EN, row.LAST_NAME_EN]
-        .map((s) => String(s ?? '').trim())
-        .filter(Boolean)
-        .join(' ')
-        .slice(0, 150) || 'Unknown';
+      const fullName = buildFullName(row.FRST_NAME_EN, row.MIDDLE_NAME_EN, row.LAST_NAME_EN, {
+        maxLength: 150,
+        fallback: 'Unknown',
+      });
+      const fullNameMr =
+        buildFullName(row.FIRST_NAME_LOCAL, row.MIDDLE_NAME_LOCAL, row.LAST_NAME_LOCAL, {
+          maxLength: 200,
+          fallback: '',
+        }) || null;
       const relativeName = String(row.GUARDIAN_NAME_EN || 'N/A').trim().slice(0, 150) || 'N/A';
+      const relativeNameMr = String(row.GUARDIAN_NAME_LOCAL || '').trim().slice(0, 200) || null;
       const age = clampAge(row.AGE);
       const dob = parseDob(row.DOB, age);
       const gender = mapGender(row.GENDER);
@@ -179,8 +207,10 @@ try {
         familyId,
         epic,
         fullName,
+        fullNameMr,
         'Father',
         relativeName,
+        relativeNameMr,
         'Member',
         gender,
         age,
@@ -198,9 +228,10 @@ try {
     if (values.length > 0) {
       const [res] = await pool.query(
         `INSERT IGNORE INTO voters (
-          party_id, ward_id, area, family_id, epic_number, full_name, relation_type,
-          relative_name, relationship_to_head, gender, age, date_of_birth,
-          mobile, part_number, serial_number, color_code, status, is_visited, is_vip
+          party_id, ward_id, area, family_id, epic_number, full_name, full_name_mr,
+          relation_type, relative_name, relative_name_mr, relationship_to_head,
+          gender, age, date_of_birth, mobile, part_number, serial_number,
+          color_code, status, is_visited, is_vip
         ) VALUES ?`,
         [values]
       );

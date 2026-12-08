@@ -275,8 +275,8 @@ export const eventRepository = {
     const total = Number(countRows[0]?.total ?? 0);
 
     const [rows] = await pool.query(
-      `SELECT ev.visited_at, v.id AS voter_id, v.epic_number, v.full_name, v.mobile,
-              v.gender, v.age, f.ward_no, f.family_code, f.head_name
+      `SELECT ev.visited_at, v.id AS voter_id, v.epic_number, v.full_name, v.full_name_mr, v.mobile,
+              v.gender, v.age, f.ward_no, f.family_code, f.head_name, f.head_name_mr
        FROM event_visits ev
        INNER JOIN voters v ON v.id = ev.voter_id
        LEFT JOIN families f ON f.id = v.family_id
@@ -290,12 +290,14 @@ export const eventRepository = {
       voterId: r.voter_id,
       epicNumber: r.epic_number,
       fullName: r.full_name,
+      fullNameMr: r.full_name_mr ?? null,
       mobile: r.mobile ?? null,
       gender: r.gender,
       age: Number(r.age),
       wardNo: r.ward_no ?? null,
       familyCode: r.family_code ?? null,
       headName: r.head_name ?? null,
+      headNameMr: r.head_name_mr ?? null,
       visitedAt: formatIndianDateTime(r.visited_at),
     }));
 
@@ -326,8 +328,10 @@ export const eventRepository = {
     }
     if (search) {
       const term = `%${escapeLikePattern(search)}%`;
-      conditions.push('(v.epic_number LIKE ? OR v.full_name LIKE ? OR COALESCE(v.mobile, \'\') LIKE ?)');
-      params.push(term, term, term);
+      conditions.push(
+        "(v.epic_number LIKE ? OR v.full_name LIKE ? OR COALESCE(v.full_name_mr, '') LIKE ? OR COALESCE(v.mobile, '') LIKE ?)"
+      );
+      params.push(term, term, term, term);
     }
 
     const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -354,12 +358,14 @@ export const eventRepository = {
          v.id AS voter_id,
          v.epic_number,
          v.full_name,
+         v.full_name_mr,
          v.mobile,
          v.gender,
          v.age,
          f.ward_no,
          f.family_code,
          f.head_name,
+         f.head_name_mr,
          COUNT(ev.id) AS events_visited_count,
          MAX(ev.visited_at) AS last_visited_at
        FROM event_visits ev
@@ -379,12 +385,14 @@ export const eventRepository = {
       voterId: r.voter_id,
       epicNumber: r.epic_number,
       fullName: r.full_name,
+      fullNameMr: r.full_name_mr ?? null,
       mobile: r.mobile ?? null,
       gender: r.gender,
       age: Number(r.age),
       wardNo: r.ward_no ?? null,
       familyCode: r.family_code ?? null,
       headName: r.head_name ?? null,
+      headNameMr: r.head_name_mr ?? null,
       eventsVisitedCount: Number(r.events_visited_count ?? 0),
       lastVisitedAt: formatIndianDateTime(r.last_visited_at),
     }));
@@ -406,8 +414,10 @@ export const eventRepository = {
     }
     if (search) {
       const term = `%${escapeLikePattern(search)}%`;
-      conditions.push('(v.full_name LIKE ? OR v.epic_number LIKE ? OR v.mobile LIKE ? OR f.ward_no LIKE ?)');
-      params.push(term, term, term, term);
+      conditions.push(
+        "(v.full_name LIKE ? OR COALESCE(v.full_name_mr, '') LIKE ? OR v.epic_number LIKE ? OR v.mobile LIKE ? OR f.ward_no LIKE ?)"
+      );
+      params.push(term, term, term, term, term);
     }
 
     const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -429,6 +439,7 @@ export const eventRepository = {
       `SELECT v.id AS voter_id,
               v.epic_number,
               v.full_name,
+              v.full_name_mr,
               v.mobile,
               f.ward_no,
               COUNT(ev.id) AS visit_count,
@@ -439,7 +450,7 @@ export const eventRepository = {
        INNER JOIN voters v ON v.id = ev.voter_id
        LEFT JOIN families f ON f.id = v.family_id
        ${whereClause}
-       GROUP BY v.id, v.epic_number, v.full_name, v.mobile, f.ward_no
+       GROUP BY v.id, v.epic_number, v.full_name, v.full_name_mr, v.mobile, f.ward_no
        ORDER BY visit_count DESC, last_visited_at DESC, v.id DESC
        LIMIT ? OFFSET ?`,
       [...params, limit, offset]
@@ -450,6 +461,7 @@ export const eventRepository = {
         voterId: r.voter_id,
         epicNumber: r.epic_number,
         fullName: r.full_name,
+        fullNameMr: r.full_name_mr ?? null,
         mobile: r.mobile ?? null,
         wardNo: r.ward_no ?? null,
         visitCount: Number(r.visit_count),

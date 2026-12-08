@@ -169,14 +169,19 @@ function createInMemoryRepos() {
           const haystack = [
             v.epicNumber,
             v.fullName,
+            v.fullNameMr,
             v.relativeName,
+            v.relativeNameMr,
             v.mobile,
             v.family.familyCode,
             v.family.headName,
+            v.family.headNameMr,
             v.family.addressLine,
+            v.family.addressLineMr,
             v.family.pollingBooth,
             v.wardNo,
             v.wardName,
+            v.wardNameMr,
           ]
             .filter(Boolean)
             .join(' ')
@@ -350,11 +355,13 @@ function createInMemoryRepos() {
             const haystack = [
               entry.reason,
               v?.fullName,
+              v?.fullNameMr,
               v?.epicNumber,
               v?.mobile,
               v?.family?.familyCode,
               v?.wardNo,
               v?.wardName,
+              v?.wardNameMr,
             ]
               .filter(Boolean)
               .join(' ')
@@ -372,9 +379,11 @@ function createInMemoryRepos() {
             partyCode: entry.partyCode,
             epicNumber: v?.epicNumber,
             fullName: v?.fullName,
+            fullNameMr: v?.fullNameMr ?? null,
             mobile: v?.mobile ?? null,
             wardNo: v?.wardNo ?? null,
             wardName: v?.wardName ?? null,
+            wardNameMr: v?.wardNameMr ?? null,
             reason: entry.reason ?? null,
             total_pr_visit_count: v?.total_pr_visit_count ?? 0,
             pr_visit_reasons: v?.pr_visit_reasons ?? [],
@@ -422,11 +431,13 @@ function createInMemoryRepos() {
             const haystack = [
               ev?.eventName,
               v?.fullName,
+              v?.fullNameMr,
               v?.epicNumber,
               v?.mobile,
               v?.family?.familyCode,
               v?.wardNo,
               v?.wardName,
+              v?.wardNameMr,
             ]
               .filter(Boolean)
               .join(' ')
@@ -447,9 +458,11 @@ function createInMemoryRepos() {
             partyCode: entry.partyCode,
             epicNumber: v?.epicNumber,
             fullName: v?.fullName,
+            fullNameMr: v?.fullNameMr ?? null,
             mobile: v?.mobile ?? null,
             wardNo: v?.wardNo ?? null,
             wardName: v?.wardName ?? null,
+            wardNameMr: v?.wardNameMr ?? null,
             event_visit_count: v?.event_visit_count ?? 0,
             visited_event_ids: v?.visited_event_ids ?? [],
             visitedAt: formatIndianDateTime(entry.visitedAt),
@@ -1036,7 +1049,7 @@ describe('Field Executive Signup & Signin API', () => {
     assert.equal(signinRes.status, 200);
     const { token } = await signinRes.json();
 
-    // Add 15 extra voters in Ward 24 (1 with Marathi Devanagari name) -> 35 total in Ward 24
+    // Add 15 extra voters in Ward 24 (including Marathi Devanagari & dual-language records) -> 35 total in Ward 24
     const extraStartId = 1000;
     for (let i = 0; i < 15; i += 1) {
       voterRepo.rows.push({
@@ -1044,17 +1057,26 @@ describe('Field Executive Signup & Signin API', () => {
         partyCode: 'PTY-DL-01',
         wardNo: '24',
         wardName: 'Shastri Nagar - Ward 24',
+        wardNameMr: 'शास्त्री नगर - प्रभाग २४',
         epicNumber: `DLX2499${String(i).padStart(2, '0')}`,
-        fullName: i === 0 ? 'राजेश पाटील' : `Extra Voter ${i}`,
-        relativeName: i === 0 ? 'शंकर पाटील' : `Relative ${i}`,
+        fullName:
+          i === 0 ? 'राजेश पाटील' : i === 1 ? 'Rushikesh Narayan Gotekar' : `Extra Voter ${i}`,
+        fullNameMr:
+          i === 0 ? 'राजेश पाटील' : i === 1 ? 'ऋषिकेश नारायण गोटेकर' : null,
+        relativeName:
+          i === 0 ? 'शंकर पाटील' : i === 1 ? 'Narayan Gotekar' : `Relative ${i}`,
+        relativeNameMr:
+          i === 0 ? 'शंकर पाटील' : i === 1 ? 'नारायण गोटेकर' : null,
         mobile: `+9198119900${String(i).padStart(2, '0')}`,
         colorCode: null,
         status: 'pending',
         isVisited: false,
         family: {
           familyCode: 'FAM-W24-EXTRA',
-          headName: 'Extra Head',
+          headName: i === 1 ? 'Rushikesh Narayan Gotekar' : 'Extra Head',
+          headNameMr: i === 1 ? 'ऋषिकेश नारायण गोटेकर' : null,
           addressLine: 'Shastri Nagar',
+          addressLineMr: 'शास्त्री नगर',
           wardNo: '24',
           pollingBooth: 'Booth 1',
         },
@@ -1136,6 +1158,39 @@ describe('Field Executive Signup & Signin API', () => {
     assert.equal(englishToMarathiRes.status, 200);
     const englishToMarathi = await englishToMarathiRes.json();
     assert.ok(englishToMarathi.data.some((v) => v.fullName === 'राजेश पाटील'));
+
+    // Saved Marathi names are returned directly when language toggles to Marathi (?lang=mr / x-lang: mr)
+    const mrSavedSearchRes = await fetch(
+      `${baseUrl}/api/field-executives/voters?wardName=Shastri&search=${encodeURIComponent('ऋषिकेश')}&lang=mr`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    assert.equal(mrSavedSearchRes.status, 200);
+    const mrSavedSearch = await mrSavedSearchRes.json();
+    const mrSavedVoter = mrSavedSearch.data.find((v) => v.id === extraStartId + 1);
+    assert.ok(mrSavedVoter);
+    assert.equal(mrSavedVoter.fullName, 'ऋषिकेश नारायण गोटेकर');
+    assert.equal(mrSavedVoter.fullNameMr, 'ऋषिकेश नारायण गोटेकर');
+    assert.equal(mrSavedVoter.relativeName, 'नारायण गोटेकर');
+    assert.equal(mrSavedVoter.wardName, 'शास्त्री नगर - प्रभाग २४');
+
+    const mrSavedDetailRes = await fetch(
+      `${baseUrl}/api/field-executives/voters/${extraStartId + 1}`,
+      { headers: { Authorization: `Bearer ${token}`, 'x-lang': 'mr' } },
+    );
+    assert.equal(mrSavedDetailRes.status, 200);
+    const mrSavedDetail = await mrSavedDetailRes.json();
+    assert.equal(mrSavedDetail.fullName, 'ऋषिकेश नारायण गोटेकर');
+    assert.equal(mrSavedDetail.family.headName, 'ऋषिकेश नारायण गोटेकर');
+    assert.equal(mrSavedDetail.family.addressLine, 'शास्त्री नगर');
+
+    const enSavedDetailRes = await fetch(
+      `${baseUrl}/api/field-executives/voters/${extraStartId + 1}?lang=en`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    assert.equal(enSavedDetailRes.status, 200);
+    const enSavedDetail = await enSavedDetailRes.json();
+    assert.equal(enSavedDetail.fullName, 'Rushikesh Narayan Gotekar');
+    assert.equal(enSavedDetail.fullNameMr, 'ऋषिकेश नारायण गोटेकर');
 
     // Executive get voter by ID: own party succeeds, cross-party is 403, missing is 404, invalid is 400
     const ownVoter = batch1.data[0];
