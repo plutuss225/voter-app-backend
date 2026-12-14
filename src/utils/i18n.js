@@ -48,6 +48,11 @@ const RELATION_LABELS = {
   mr: { Father: 'वडील', Mother: 'आई', Husband: 'पती', Wife: 'पत्नी', Other: 'इतर' },
 };
 
+const RELATIONSHIP_TO_HEAD_LABELS = {
+  en: { Son: 'Son', Daughter: 'Daughter', Wife: 'Wife', Husband: 'Husband', Head: 'Head', Member: 'Member' },
+  mr: { Son: 'मुलगा', Daughter: 'मुलगी', Wife: 'पत्नी', Husband: 'पती', Head: 'कुटुंब प्रमुख', Member: 'सदस्य' },
+};
+
 const SEGMENT_LABELS = {
   en: { loyal: 'Loyal', opposition: 'Opposition', neutral: 'Neutral', others: 'Others' },
   mr: { loyal: 'निष्ठावंत', opposition: 'विरोधक', neutral: 'तटस्थ', others: 'इतर' },
@@ -251,6 +256,11 @@ export function localizePayload(value, lang = 'en') {
 
   if ('relationType' in out && typeof out.relationType === 'string') {
     out.relationTypeLabel = RELATION_LABELS[lang]?.[out.relationType] ?? out.relationType;
+  }
+
+  if ('relationshipToHead' in out && typeof out.relationshipToHead === 'string') {
+    out.relationshipToHeadLabel =
+      RELATIONSHIP_TO_HEAD_LABELS[lang]?.[out.relationshipToHead] ?? out.relationshipToHead;
   }
 
   if (lang === 'mr') {

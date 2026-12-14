@@ -305,6 +305,17 @@ export function toPublicVoter(row) {
       ? row.date_of_birth.toISOString().slice(0, 10)
       : row.date_of_birth;
 
+  let relationshipToHead = row.relationship_to_head;
+  if (!relationshipToHead || relationshipToHead === 'Member') {
+    if (row.relation_type === 'Father') {
+      relationshipToHead = row.gender === 'Female' ? 'Daughter' : 'Son';
+    } else if (row.relation_type === 'Husband') {
+      relationshipToHead = 'Wife';
+    } else if (row.relation_type === 'Wife') {
+      relationshipToHead = 'Husband';
+    }
+  }
+
   const voter = {
     id: row.id,
     partyId: row.party_id ?? null,
@@ -1911,9 +1922,26 @@ export const voterRepository = {
            p.name AS party_name,
            w.ward_no,
            w.ward_name,
-           w.ward_name_mr
+           COALESCE(vs.total_electors, 0) AS total_electors,
+           COALESCE(vs.pending_blo_audit, 0) AS pending_blo_audit,
+           GREATEST(COALESCE(fs.fallback_booths_count, 0), 1) AS fallback_booths_count
          FROM wards w
          INNER JOIN parties p ON p.id = w.party_id
+         LEFT JOIN (
+           SELECT
+             ward_id,
+             COUNT(*) AS total_electors,
+             SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending_blo_audit
+           FROM voters
+           GROUP BY ward_id
+         ) vs ON vs.ward_id = w.id
+         LEFT JOIN (
+           SELECT
+             ward_id,
+             COUNT(DISTINCT NULLIF(TRIM(polling_booth), '')) AS fallback_booths_count
+           FROM families
+           GROUP BY ward_id
+         ) fs ON fs.ward_id = w.id
          ${whereClause}
          ORDER BY p.id ASC, CAST(w.ward_no AS UNSIGNED) ASC, w.ward_no ASC`,
         params

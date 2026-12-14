@@ -356,6 +356,21 @@ export async function initDatabaseSchema() {
     'idx_voters_visited_by_executive_id',
     'INDEX idx_voters_visited_by_executive_id (visited_by_executive_id)'
   );
+  await ensureIndexExists(
+    'voters',
+    'idx_voters_party_ward_id',
+    'INDEX idx_voters_party_ward_id (party_id, ward_id, id)'
+  );
+  await ensureIndexExists(
+    'voters',
+    'ft_voters_search',
+    'FULLTEXT INDEX ft_voters_search (epic_number, full_name, relative_name, mobile, area)'
+  );
+  await ensureIndexExists(
+    'families',
+    'ft_families_search',
+    'FULLTEXT INDEX ft_families_search (family_code, head_name, address_line, polling_booth)'
+  );
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS events (
