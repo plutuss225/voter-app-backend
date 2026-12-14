@@ -73,18 +73,22 @@ try {
     );
     const wardId = wRows[0].id;
 
-    // Group families by surname within this sheet
+    // Group families by surname + father/husband name within this sheet
     const familyMap = new Map();
     let famSeq = 1;
     for (const row of rows) {
       const surname = String(row['last name'] ?? '').trim().toUpperCase() || 'UNKNOWN';
-      if (!familyMap.has(surname)) {
+      const fatherName = String(row['father name'] ?? '').trim();
+      const husbandName = String(row['husband name'] ?? '').trim();
+      const relKey = (fatherName || husbandName || 'UNKNOWN').toUpperCase();
+      const famKey = `${surname}::${relKey}`;
+      if (!familyMap.has(famKey)) {
         const fullName = [row['first name'], row['middle name'], row['last name']]
           .map((s) => String(s ?? '').trim())
           .filter(Boolean)
           .join(' ')
           .slice(0, 120) || 'Head';
-        familyMap.set(surname, {
+        familyMap.set(famKey, {
           familyCode: `FAM-MWL-${sIdx + 1}-${famSeq++}`,
           headName: fullName,
           houseNo: 'N/A',
@@ -129,7 +133,10 @@ try {
         if (!epic) continue;
 
         const surname = String(row['last name'] ?? '').trim().toUpperCase() || 'UNKNOWN';
-        const fam = familyMap.get(surname);
+        const fatherName = String(row['father name'] ?? '').trim();
+        const husbandName = String(row['husband name'] ?? '').trim();
+        const relKey = (fatherName || husbandName || 'UNKNOWN').toUpperCase();
+        const fam = familyMap.get(`${surname}::${relKey}`);
         const familyId = familyIdByCode.get(fam.familyCode);
         if (!familyId) continue;
 
@@ -144,13 +151,19 @@ try {
         const relativeName = (fatherName || husbandName || 'N/A').slice(0, 150);
         const relationType = husbandName && !fatherName ? 'Husband' : (fatherName ? 'Father' : 'Other');
         const gender = mapGender(row['male/female']);
+        const relationshipToHead =
+          relationType === 'Father'
+            ? (gender === 'Female' ? 'Daughter' : 'Son')
+            : relationType === 'Husband'
+              ? 'Wife'
+              : 'Member';
         const age = clampAge(row.age);
         const dob = `${2026 - age}-01-01`;
         const serialNo = Number.parseInt(row.id, 10) || (i + j + 1);
 
         values.push([
           partyId, wardId, areaName, familyId, epic, fullName, relationType,
-          relativeName, 'Member', gender, age, dob, null, wardNo, serialNo,
+          relativeName, relationshipToHead, gender, age, dob, null, wardNo, serialNo,
           null, 'pending', 0, 0,
         ]);
       }

@@ -182,6 +182,17 @@ export function toPublicVoter(row) {
       ? row.date_of_birth.toISOString().slice(0, 10)
       : row.date_of_birth;
 
+  let relationshipToHead = row.relationship_to_head;
+  if (!relationshipToHead || relationshipToHead === 'Member') {
+    if (row.relation_type === 'Father') {
+      relationshipToHead = row.gender === 'Female' ? 'Daughter' : 'Son';
+    } else if (row.relation_type === 'Husband') {
+      relationshipToHead = 'Wife';
+    } else if (row.relation_type === 'Wife') {
+      relationshipToHead = 'Husband';
+    }
+  }
+
   const voter = {
     id: row.id,
     partyId: row.party_id ?? null,
@@ -195,7 +206,7 @@ export function toPublicVoter(row) {
     fullName: row.full_name,
     relationType: row.relation_type,
     relativeName: row.relative_name,
-    relationshipToHead: row.relationship_to_head,
+    relationshipToHead,
     gender: row.gender,
     age: Number(row.age),
     dateOfBirth: dob,
