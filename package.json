@@ -9,6 +9,8 @@
     "dev": "node --watch src/server.js",
     "seed:admin": "node src/scripts/seedAdmin.js",
     "seed:voters": "node src/scripts/seedVoters.js",
+    "import:pcmc10": "node src/scripts/importPcmc10.js",
+    "backfill:marathi": "node src/scripts/backfillPcmc10Marathi.js",
     "test": "node --test"
   },
   "keywords": [

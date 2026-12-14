@@ -1,4 +1,5 @@
 import { pool } from '../config/db.js';
+import { formatIndianDateTime } from '../utils/dateTime.js';
 
 export function toPublicAdmin(row) {
   if (!row) return null;
@@ -11,8 +12,8 @@ export function toPublicAdmin(row) {
     email: row.email,
     role: row.role,
     isActive: Boolean(row.is_active),
-    lastLoginAt: row.last_login_at ?? null,
-    createdAt: row.created_at ?? null,
+    lastLoginAt: formatIndianDateTime(row.last_login_at),
+    createdAt: formatIndianDateTime(row.created_at),
   };
 }
 

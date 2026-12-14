@@ -41,6 +41,7 @@ async function resolveActor(payload, { adminRepo, fieldExecRepo, voterRepo }, re
     }
     return {
       type: 'voter',
+      role: 'voter',
       user: voter,
       partyId: voter.partyId ?? null,
       partyCode: voter.partyCode ?? null,
@@ -65,6 +66,7 @@ async function resolveActor(payload, { adminRepo, fieldExecRepo, voterRepo }, re
     const publicAdmin = toPublicAdmin(admin);
     return {
       type: 'admin',
+      role: publicAdmin.role ?? 'admin',
       user: publicAdmin,
       partyId: publicAdmin.partyId ?? null,
       partyCode: publicAdmin.partyCode ?? null,
@@ -88,6 +90,7 @@ async function resolveActor(payload, { adminRepo, fieldExecRepo, voterRepo }, re
   const publicExec = toPublicFieldExecutive(executive);
   return {
     type: 'field_executive',
+    role: publicExec.role,
     user: publicExec,
     partyId: publicExec.partyId ?? null,
     partyCode: publicExec.partyCode ?? null,

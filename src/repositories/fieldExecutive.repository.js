@@ -1,5 +1,7 @@
 import { pool } from '../config/db.js';
+import { DEFAULT_STAFF_ROLE } from '../constants/staffRoles.js';
 import { buildStatusColorCounts } from '../constants/voterStatus.js';
+import { formatIndianDateTime } from '../utils/dateTime.js';
 import { escapeLikePattern } from '../utils/partyScope.js';
 import {
   buildPaginationMeta,
@@ -17,10 +19,11 @@ export function toPublicFieldExecutive(row) {
     name: row.name,
     phone: row.phone,
     email: row.email,
+    role: row.role || DEFAULT_STAFF_ROLE,
     isActive: Boolean(row.is_active),
     status: row.is_active ? 'active' : 'inactive',
-    lastLoginAt: row.last_login_at ?? null,
-    createdAt: row.created_at ?? null,
+    lastLoginAt: formatIndianDateTime(row.last_login_at),
+    createdAt: formatIndianDateTime(row.created_at),
   };
 
   if (row.visited_voters_count !== undefined) {
@@ -55,7 +58,7 @@ export const fieldExecutiveRepository = {
     return rows[0] ?? null;
   },
 
-  async listByPartyPaginated({ partyCode, search, isActive, page = 1, limit = 10 } = {}) {
+  async listByPartyPaginated({ partyCode, search, isActive, role, page = 1, limit = 10 } = {}) {
     const conditions = [];
     const params = [];
 
@@ -68,10 +71,16 @@ export const fieldExecutiveRepository = {
       conditions.push('fe.is_active = ?');
       params.push(isActive ? 1 : 0);
     }
+    if (role) {
+      conditions.push('fe.role = ?');
+      params.push(role);
+    }
     if (search) {
       const term = `%${escapeLikePattern(search)}%`;
-      conditions.push('(fe.name LIKE ? OR fe.email LIKE ? OR fe.phone LIKE ? OR p.party_code LIKE ?)');
-      params.push(term, term, term, term);
+      conditions.push(
+        '(fe.name LIKE ? OR fe.email LIKE ? OR fe.phone LIKE ? OR fe.role LIKE ? OR p.party_code LIKE ?)'
+      );
+      params.push(term, term, term, term, term);
     }
 
     const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -125,8 +134,8 @@ export const fieldExecutiveRepository = {
         [id]
       ),
       pool.query(
-        `SELECT v.*, p.party_code, f.family_code, f.head_name, f.house_no, f.address_line,
-                f.ward_no, f.polling_booth, f.constituency, f.city, f.state, f.pincode
+        `SELECT v.*, p.party_code, f.family_code, f.head_name, f.head_name_mr, f.house_no, f.address_line,
+                f.address_line_mr, f.ward_no, f.polling_booth, f.constituency, f.city, f.state, f.pincode
          FROM voters v
          INNER JOIN families f ON f.id = v.family_id
          LEFT JOIN parties p ON p.id = v.party_id
@@ -163,14 +172,20 @@ export const fieldExecutiveRepository = {
     };
   },
 
-  async create({ partyId, name, phone, email, passwordHash }) {
+  async create({ partyId, name, phone, email, passwordHash, role = DEFAULT_STAFF_ROLE }) {
     const [result] = await pool.query(
-      `INSERT INTO field_executives (party_id, name, phone, email, password_hash)
-       VALUES (?, ?, ?, ?, ?)`,
-      [partyId, name, phone, email, passwordHash]
+      `INSERT INTO field_executives (party_id, name, phone, email, password_hash, role)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [partyId, name, phone, email, passwordHash, role]
     );
     const created = await this.findById(result.insertId);
     return toPublicFieldExecutive(created);
+  },
+
+  async updateRole(id, role) {
+    await pool.query('UPDATE field_executives SET role = ? WHERE id = ?', [role, id]);
+    const updated = await this.findById(id);
+    return toPublicFieldExecutive(updated);
   },
 
   async updateLastLogin(id) {

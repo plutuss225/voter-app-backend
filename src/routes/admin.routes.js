@@ -6,6 +6,7 @@ import { adminRepository, toPublicAdmin } from '../repositories/admin.repository
 import { eventRepository } from '../repositories/event.repository.js';
 import { fieldExecutiveRepository } from '../repositories/fieldExecutive.repository.js';
 import { normalizePartyCode, normalizeWardList, voterRepository } from '../repositories/voter.repository.js';
+import { STAFF_ROLES, STAFF_ROLE_DEFINITIONS, resolveStaffRole } from '../constants/staffRoles.js';
 import { createAuthenticateAdmin } from '../middleware/auth.js';
 import { createAuthRateLimiter } from '../middleware/rateLimiter.js';
 import {
@@ -647,6 +648,49 @@ export function createAdminRouter(
 
   /**
    * @openapi
+   * /api/admin/dashboard/ward-verification-chart:
+   *   get:
+   *     summary: Get ward-wise roll and verification graph data for admin dashboard home page
+   *     description: Lightweight party-scoped endpoint returning verifiedRoll, pendingBloAudit, totalElectors, code, zone, slaCompliance, and eroOfficer per ward for the home page verification chart.
+   *     tags: [Admin]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: query
+   *         name: search
+   *         schema:
+   *           type: string
+   *       - in: query
+   *         name: zone
+   *         schema:
+   *           type: string
+   *           enum: ['Zone A', 'Zone B', 'Zone C', 'Zone D']
+   *     responses:
+   *       200:
+   *         description: Ward verification chart data
+   *         content:
+   *           application/json:
+   *             schema:
+   *               $ref: '#/components/schemas/DashboardWardVerificationChartResponse'
+   *       401:
+   *         description: Unauthorized
+   *       403:
+   *         description: Forbidden for another party
+   */
+  router.get('/dashboard/ward-verification-chart', authenticateAdmin, async (req, res) => {
+    const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
+    if (partyCode === null) return undefined;
+
+    const chart = await voterRepo.getDashboardWardVerificationChart({
+      partyCode,
+      search: typeof req.query.search === 'string' ? req.query.search.trim() : undefined,
+      zone: typeof req.query.zone === 'string' ? req.query.zone.trim() : undefined,
+    });
+    return res.json(chart);
+  });
+
+  /**
+   * @openapi
    * /api/admin/dashboard/voter-distribution:
    *   get:
    *     summary: Get admin dashboard voter distribution segments
@@ -683,11 +727,146 @@ export function createAdminRouter(
     return res.json(segments);
   });
 
+  async function listStaffHandler(req, res) {
+    const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
+    if (partyCode === null) return undefined;
+
+    const isActive = parseOptionalBoolean(req.query.isActive);
+    if (isActive === null) {
+      return res.status(400).json({ error: 'isActive must be true or false' });
+    }
+
+    let role;
+    const rawRole = req.query.role ?? req.query.staffRole;
+    if (rawRole !== undefined && String(rawRole).trim() !== '') {
+      role = resolveStaffRole(String(rawRole));
+      if (!role) {
+        return res.status(400).json({
+          error: `Invalid role filter. Allowed: ${STAFF_ROLES.join(', ')}`,
+        });
+      }
+    }
+
+    const pagination = parsePaginationParams(req, res);
+    if (!pagination) return undefined;
+
+    const result = await fieldExecRepo.listByPartyPaginated({
+      partyCode,
+      search: typeof req.query.search === 'string' ? req.query.search.trim() : undefined,
+      isActive,
+      role,
+      ...pagination,
+    });
+    return res.json(result);
+  }
+
+  async function getStaffDetailsHandler(req, res) {
+    const executiveId = parsePositiveInt(req.params.id);
+    if (!executiveId) {
+      return res.status(400).json({ error: 'Valid numeric field executive ID is required' });
+    }
+
+    const details = await fieldExecRepo.findDetailsWithVisits(executiveId);
+    if (!details) {
+      return res.status(404).json({ error: 'Field executive not found' });
+    }
+
+    if (!ensureResourceMatchesActorParty(req, res, details.partyCode)) {
+      return undefined;
+    }
+
+    return res.json(details);
+  }
+
+  async function updateStaffRoleHandler(req, res) {
+    const executiveId = parsePositiveInt(req.params.id);
+    if (!executiveId) {
+      return res.status(400).json({ error: 'Valid numeric staff ID is required' });
+    }
+
+    const resolvedRole = resolveStaffRole(req.body?.role ?? req.body?.staffRole);
+    if (!resolvedRole) {
+      return res.status(400).json({
+        error: `Invalid role. Allowed: ${STAFF_ROLES.join(', ')}`,
+      });
+    }
+
+    const existing = await fieldExecRepo.findById(executiveId);
+    if (!existing) {
+      return res.status(404).json({ error: 'Staff member not found' });
+    }
+
+    const existingPartyCode = existing.partyCode ?? existing.party_code ?? null;
+    if (!ensureResourceMatchesActorParty(req, res, existingPartyCode)) {
+      return undefined;
+    }
+
+    const updated = await fieldExecRepo.updateRole(executiveId, resolvedRole);
+    return res.json({ staff: updated, fieldExecutive: updated });
+  }
+
   /**
    * @openapi
+   * /api/admin/staff/roles:
+   *   get:
+   *     summary: List available staff roles
+   *     tags: [Admin, Staff]
+   *     security:
+   *       - BearerAuth: []
+   *     responses:
+   *       200:
+   *         description: Supported staff roles
+   */
+  router.get('/staff/roles', authenticateAdmin, (_req, res) => {
+    return res.json({ roles: STAFF_ROLE_DEFINITIONS });
+  });
+
+  /**
+   * @openapi
+   * /api/admin/staff:
+   *   get:
+   *     summary: List staff members of the admin's party with role filter and visit counts
+   *     tags: [Admin, Staff]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: query
+   *         name: partyCode
+   *         schema:
+   *           type: string
+   *       - in: query
+   *         name: role
+   *         schema:
+   *           type: string
+   *           enum: [field_executive, event_executive, pr_office_executive]
+   *       - in: query
+   *         name: search
+   *         schema:
+   *           type: string
+   *       - in: query
+   *         name: isActive
+   *         schema:
+   *           type: boolean
+   *       - in: query
+   *         name: page
+   *         schema:
+   *           type: integer
+   *           default: 1
+   *       - in: query
+   *         name: limit
+   *         schema:
+   *           type: integer
+   *           default: 10
+   *     responses:
+   *       200:
+   *         description: Paginated list of staff members with visit summaries
+   *         content:
+   *           application/json:
+   *             schema:
+   *               $ref: '#/components/schemas/FieldExecutiveListResponse'
    * /api/admin/field-executives:
    *   get:
-   *     summary: List field executives of the admin's party with visited voter counts
+   *     summary: List field executives / staff of the admin's party with visited voter counts
    *     tags: [Admin]
    *     security:
    *       - BearerAuth: []
@@ -697,10 +876,16 @@ export function createAdminRouter(
    *         schema:
    *           type: string
    *       - in: query
+   *         name: role
+   *         schema:
+   *           type: string
+   *           enum: [field_executive, event_executive, pr_office_executive]
+   *         description: Filter by staff role
+   *       - in: query
    *         name: search
    *         schema:
    *           type: string
-   *         description: Search by executive name, email, phone, or partyCode
+   *         description: Search by staff name, email, phone, role, or partyCode
    *       - in: query
    *         name: isActive
    *         schema:
@@ -729,29 +914,30 @@ export function createAdminRouter(
    *       403:
    *         description: Forbidden for another party
    */
-  router.get('/field-executives', authenticateAdmin, async (req, res) => {
-    const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
-    if (partyCode === null) return undefined;
-
-    const isActive = parseOptionalBoolean(req.query.isActive);
-    if (isActive === null) {
-      return res.status(400).json({ error: 'isActive must be true or false' });
-    }
-
-    const pagination = parsePaginationParams(req, res);
-    if (!pagination) return undefined;
-
-    const result = await fieldExecRepo.listByPartyPaginated({
-      partyCode,
-      search: typeof req.query.search === 'string' ? req.query.search.trim() : undefined,
-      isActive,
-      ...pagination,
-    });
-    return res.json(result);
-  });
+  router.get('/field-executives', authenticateAdmin, listStaffHandler);
+  router.get('/staff', authenticateAdmin, listStaffHandler);
 
   /**
    * @openapi
+   * /api/admin/staff/{id}:
+   *   get:
+   *     summary: Get full details of a staff member with status and visit breakdown
+   *     tags: [Admin, Staff]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: path
+   *         name: id
+   *         required: true
+   *         schema:
+   *           type: integer
+   *     responses:
+   *       200:
+   *         description: Staff profile, role, account status, visit stats, and visited voters
+   *         content:
+   *           application/json:
+   *             schema:
+   *               $ref: '#/components/schemas/FieldExecutiveDetailResponse'
    * /api/admin/field-executives/{id}:
    *   get:
    *     summary: Get full details of a field executive with status and visit breakdown
@@ -780,23 +966,66 @@ export function createAdminRouter(
    *       404:
    *         description: Field executive not found
    */
-  router.get('/field-executives/:id', authenticateAdmin, async (req, res) => {
-    const executiveId = parsePositiveInt(req.params.id);
-    if (!executiveId) {
-      return res.status(400).json({ error: 'Valid numeric field executive ID is required' });
-    }
+  router.get('/field-executives/:id', authenticateAdmin, getStaffDetailsHandler);
+  router.get('/staff/:id', authenticateAdmin, getStaffDetailsHandler);
 
-    const details = await fieldExecRepo.findDetailsWithVisits(executiveId);
-    if (!details) {
-      return res.status(404).json({ error: 'Field executive not found' });
-    }
-
-    if (!ensureResourceMatchesActorParty(req, res, details.partyCode)) {
-      return undefined;
-    }
-
-    return res.json(details);
-  });
+  /**
+   * @openapi
+   * /api/admin/staff/{id}/role:
+   *   patch:
+   *     summary: Update a staff member's role
+   *     tags: [Admin, Staff]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: path
+   *         name: id
+   *         required: true
+   *         schema:
+   *           type: integer
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             required: [role]
+   *             properties:
+   *               role:
+   *                 type: string
+   *                 enum: [field_executive, event_executive, pr_office_executive]
+   *     responses:
+   *       200:
+   *         description: Updated staff role
+   * /api/admin/field-executives/{id}/role:
+   *   patch:
+   *     summary: Update a field executive / staff member's role
+   *     tags: [Admin]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: path
+   *         name: id
+   *         required: true
+   *         schema:
+   *           type: integer
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             required: [role]
+   *             properties:
+   *               role:
+   *                 type: string
+   *                 enum: [field_executive, event_executive, pr_office_executive]
+   *     responses:
+   *       200:
+   *         description: Updated staff role
+   */
+  router.patch('/field-executives/:id/role', authenticateAdmin, updateStaffRoleHandler);
+  router.patch('/staff/:id/role', authenticateAdmin, updateStaffRoleHandler);
 
   /**
    * @openapi
@@ -1199,6 +1428,113 @@ export function createAdminRouter(
     });
     return res.json(result);
   });
+
+  function createAdminVisitedVotersHandler(visitType) {
+    return async function handleAdminVisitedVoters(req, res) {
+      const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
+      if (partyCode === null) return undefined;
+
+      const pagination = parsePaginationParams(req, res);
+      if (!pagination) return undefined;
+
+      const wardNos = normalizeWardList(req.query.wards ?? req.query.wardNo ?? req.query.ward);
+      const result = await voterRepo.listVotersByVisitTypePaginated({
+        visitType,
+        partyCode,
+        wardNos,
+        search: typeof req.query.search === 'string' ? req.query.search.trim() : undefined,
+        ...pagination,
+      });
+      return res.json(result);
+    };
+  }
+
+  /**
+   * @openapi
+   * /api/admin/voters/event-visits:
+   *   get:
+   *     summary: List voters who have visited at least one event (event_visit_count > 0)
+   *     description: Returns paginated voter details for voters with event_visit_count > 0 within the admin's party; voters with count 0 are excluded.
+   *     tags: [Admin]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: query
+   *         name: wards
+   *         schema:
+   *           type: string
+   *       - in: query
+   *         name: search
+   *         schema:
+   *           type: string
+   *       - in: query
+   *         name: page
+   *         schema:
+   *           type: integer
+   *           default: 1
+   *       - in: query
+   *         name: limit
+   *         schema:
+   *           type: integer
+   *           default: 10
+   *     responses:
+   *       200:
+   *         description: Paginated list of voters with event_visit_count > 0
+   *       401:
+   *         description: Unauthorized
+   *       403:
+   *         description: Forbidden for another party
+   */
+  router.get('/voters/event-visits', authenticateAdmin, createAdminVisitedVotersHandler('event'));
+
+  /**
+   * @openapi
+   * /api/admin/voters/pr-visits:
+   *   get:
+   *     summary: List voters who have at least one PR visit (total_pr_visit_count > 0)
+   *     description: Returns paginated voter details for voters with total_pr_visit_count > 0 within the admin's party; voters with count 0 are excluded.
+   *     tags: [Admin]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: query
+   *         name: wards
+   *         schema:
+   *           type: string
+   *       - in: query
+   *         name: search
+   *         schema:
+   *           type: string
+   *       - in: query
+   *         name: page
+   *         schema:
+   *           type: integer
+   *           default: 1
+   *       - in: query
+   *         name: limit
+   *         schema:
+   *           type: integer
+   *           default: 10
+   *     responses:
+   *       200:
+   *         description: Paginated list of voters with total_pr_visit_count > 0
+   *       401:
+   *         description: Unauthorized
+   *       403:
+   *         description: Forbidden for another party
+   * /api/admin/voters/pr-office-visits:
+   *   get:
+   *     summary: Alias to list voters who have at least one PR visit (total_pr_visit_count > 0)
+   *     tags: [Admin]
+   *     security:
+   *       - BearerAuth: []
+   *     responses:
+   *       200:
+   *         description: Paginated list of voters with total_pr_visit_count > 0
+   */
+  const handleAdminPrVisits = createAdminVisitedVotersHandler('pr');
+  router.get('/voters/pr-visits', authenticateAdmin, handleAdminPrVisits);
+  router.get('/voters/pr-office-visits', authenticateAdmin, handleAdminPrVisits);
 
   return router;
 }

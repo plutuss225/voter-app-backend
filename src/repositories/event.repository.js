@@ -1,21 +1,11 @@
 import { pool } from '../config/db.js';
+import { formatIndianDateTime } from '../utils/dateTime.js';
 import { escapeLikePattern } from '../utils/partyScope.js';
-import { buildPaginationMeta, normalizePartyCode } from './voter.repository.js';
-
-function formatIndianDateTime(value) {
-  if (!value) return null;
-  const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) return String(value);
-  return new Intl.DateTimeFormat('en-IN', {
-    timeZone: 'Asia/Kolkata',
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: true,
-  }).format(date);
-}
+import {
+  buildPaginationMeta,
+  normalizePartyCode,
+  recordVoterEventVisitOnConnection,
+} from './voter.repository.js';
 
 export function toPublicEvent(row) {
   if (!row) return null;
@@ -56,6 +46,72 @@ export const eventRepository = {
   async findById(id) {
     const [rows] = await pool.query(`${BASE_SELECT} WHERE e.id = ? LIMIT 1`, [id]);
     return toPublicEvent(rows[0] ?? null);
+  },
+
+  async listEventNames({ partyCode, search } = {}) {
+    const conditions = [];
+    const params = [];
+
+    const normalizedParty = normalizePartyCode(partyCode);
+    if (normalizedParty) {
+      conditions.push('p.party_code = ?');
+      params.push(normalizedParty);
+    }
+    if (search) {
+      const term = `%${escapeLikePattern(search)}%`;
+      conditions.push('e.event_name LIKE ?');
+      params.push(term);
+    }
+
+    const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const [rows] = await pool.query(
+      `SELECT e.id, e.event_name
+       FROM events e
+       LEFT JOIN parties p ON p.id = e.party_id
+       ${whereClause}
+       ORDER BY COALESCE(e.event_date, e.created_at) DESC, e.id DESC`,
+      params
+    );
+
+    return rows.map((r) => ({
+      id: r.id,
+      eventName: r.event_name,
+    }));
+  },
+
+  async listVisitedEventsByVoterId(voterId, visitedEventIds = []) {
+    const extraIds = Array.isArray(visitedEventIds)
+      ? visitedEventIds.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+      : [];
+
+    const whereClause =
+      extraIds.length > 0
+        ? `WHERE ev.voter_id = ? OR e.id IN (${extraIds.map(() => '?').join(', ')})`
+        : 'WHERE ev.voter_id = ?';
+    const params = extraIds.length > 0 ? [voterId, voterId, ...extraIds] : [voterId, voterId];
+
+    const [rows] = await pool.query(
+      `SELECT e.id, e.party_id, p.party_code, e.event_name, e.place, e.location,
+              e.event_date, e.description, ev.visited_at
+       FROM events e
+       LEFT JOIN parties p ON p.id = e.party_id
+       LEFT JOIN event_visits ev ON ev.event_id = e.id AND ev.voter_id = ?
+       ${whereClause}
+       ORDER BY COALESCE(ev.visited_at, e.event_date, e.created_at) DESC, e.id DESC`,
+      params
+    );
+
+    return rows.map((r) => ({
+      id: r.id,
+      partyId: r.party_id ?? null,
+      partyCode: r.party_code ?? null,
+      eventName: r.event_name,
+      place: r.place,
+      location: r.location,
+      eventDate: r.event_date ? formatIndianDateTime(r.event_date) : null,
+      description: r.description ?? null,
+      visitedAt: r.visited_at ? formatIndianDateTime(r.visited_at) : null,
+    }));
   },
 
   async findImageById(id) {
@@ -132,12 +188,19 @@ export const eventRepository = {
   },
 
   async markEventVisited(eventId, voterId) {
-    await pool.query(
-      `INSERT INTO event_visits (event_id, voter_id)
-       VALUES (?, ?)
-       ON DUPLICATE KEY UPDATE visited_at = visited_at`,
-      [eventId, voterId]
-    );
+    const connection = await pool.getConnection();
+    let recorded;
+    try {
+      await connection.beginTransaction();
+      recorded = await recordVoterEventVisitOnConnection(connection, { voterId, eventId });
+      await connection.commit();
+    } catch (err) {
+      await connection.rollback();
+      throw err;
+    } finally {
+      connection.release();
+    }
+
     const [rows] = await pool.query(
       'SELECT event_id, voter_id, visited_at FROM event_visits WHERE event_id = ? AND voter_id = ? LIMIT 1',
       [eventId, voterId]
@@ -147,7 +210,9 @@ export const eventRepository = {
       eventId: Number(row?.event_id ?? eventId),
       voterId: Number(row?.voter_id ?? voterId),
       isVisited: true,
-      visitedAt: row?.visited_at ?? new Date().toISOString(),
+      visitedAt: formatIndianDateTime(row?.visited_at ?? new Date()),
+      event_visit_count: recorded?.event_visit_count ?? 1,
+      visited_event_ids: recorded?.visited_event_ids ?? [Number(eventId)],
     };
   },
 
@@ -210,8 +275,8 @@ export const eventRepository = {
     const total = Number(countRows[0]?.total ?? 0);
 
     const [rows] = await pool.query(
-      `SELECT ev.visited_at, v.id AS voter_id, v.epic_number, v.full_name, v.mobile,
-              v.gender, v.age, f.ward_no, f.family_code, f.head_name
+      `SELECT ev.visited_at, v.id AS voter_id, v.epic_number, v.full_name, v.full_name_mr, v.mobile,
+              v.gender, v.age, f.ward_no, f.family_code, f.head_name, f.head_name_mr
        FROM event_visits ev
        INNER JOIN voters v ON v.id = ev.voter_id
        LEFT JOIN families f ON f.id = v.family_id
@@ -225,12 +290,14 @@ export const eventRepository = {
       voterId: r.voter_id,
       epicNumber: r.epic_number,
       fullName: r.full_name,
+      fullNameMr: r.full_name_mr ?? null,
       mobile: r.mobile ?? null,
       gender: r.gender,
       age: Number(r.age),
       wardNo: r.ward_no ?? null,
       familyCode: r.family_code ?? null,
       headName: r.head_name ?? null,
+      headNameMr: r.head_name_mr ?? null,
       visitedAt: formatIndianDateTime(r.visited_at),
     }));
 
@@ -261,8 +328,10 @@ export const eventRepository = {
     }
     if (search) {
       const term = `%${escapeLikePattern(search)}%`;
-      conditions.push('(v.epic_number LIKE ? OR v.full_name LIKE ? OR COALESCE(v.mobile, \'\') LIKE ?)');
-      params.push(term, term, term);
+      conditions.push(
+        "(v.epic_number LIKE ? OR v.full_name LIKE ? OR COALESCE(v.full_name_mr, '') LIKE ? OR COALESCE(v.mobile, '') LIKE ?)"
+      );
+      params.push(term, term, term, term);
     }
 
     const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -289,12 +358,14 @@ export const eventRepository = {
          v.id AS voter_id,
          v.epic_number,
          v.full_name,
+         v.full_name_mr,
          v.mobile,
          v.gender,
          v.age,
          f.ward_no,
          f.family_code,
          f.head_name,
+         f.head_name_mr,
          COUNT(ev.id) AS events_visited_count,
          MAX(ev.visited_at) AS last_visited_at
        FROM event_visits ev
@@ -314,12 +385,14 @@ export const eventRepository = {
       voterId: r.voter_id,
       epicNumber: r.epic_number,
       fullName: r.full_name,
+      fullNameMr: r.full_name_mr ?? null,
       mobile: r.mobile ?? null,
       gender: r.gender,
       age: Number(r.age),
       wardNo: r.ward_no ?? null,
       familyCode: r.family_code ?? null,
       headName: r.head_name ?? null,
+      headNameMr: r.head_name_mr ?? null,
       eventsVisitedCount: Number(r.events_visited_count ?? 0),
       lastVisitedAt: formatIndianDateTime(r.last_visited_at),
     }));
@@ -341,8 +414,10 @@ export const eventRepository = {
     }
     if (search) {
       const term = `%${escapeLikePattern(search)}%`;
-      conditions.push('(v.full_name LIKE ? OR v.epic_number LIKE ? OR v.mobile LIKE ? OR f.ward_no LIKE ?)');
-      params.push(term, term, term, term);
+      conditions.push(
+        "(v.full_name LIKE ? OR COALESCE(v.full_name_mr, '') LIKE ? OR v.epic_number LIKE ? OR v.mobile LIKE ? OR f.ward_no LIKE ?)"
+      );
+      params.push(term, term, term, term, term);
     }
 
     const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -364,6 +439,7 @@ export const eventRepository = {
       `SELECT v.id AS voter_id,
               v.epic_number,
               v.full_name,
+              v.full_name_mr,
               v.mobile,
               f.ward_no,
               COUNT(ev.id) AS visit_count,
@@ -374,7 +450,7 @@ export const eventRepository = {
        INNER JOIN voters v ON v.id = ev.voter_id
        LEFT JOIN families f ON f.id = v.family_id
        ${whereClause}
-       GROUP BY v.id, v.epic_number, v.full_name, v.mobile, f.ward_no
+       GROUP BY v.id, v.epic_number, v.full_name, v.full_name_mr, v.mobile, f.ward_no
        ORDER BY visit_count DESC, last_visited_at DESC, v.id DESC
        LIMIT ? OFFSET ?`,
       [...params, limit, offset]
@@ -385,6 +461,7 @@ export const eventRepository = {
         voterId: r.voter_id,
         epicNumber: r.epic_number,
         fullName: r.full_name,
+        fullNameMr: r.full_name_mr ?? null,
         mobile: r.mobile ?? null,
         wardNo: r.ward_no ?? null,
         visitCount: Number(r.visit_count),

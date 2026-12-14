@@ -102,6 +102,10 @@ function createInMemoryRepos() {
             colorCode: resolvedStatus.colorCode,
             status: resolvedStatus.status,
             isVisited: resolvedStatus.isVisited,
+            total_pr_visit_count: resolvedStatus.isVisited ? 1 : 0,
+            pr_visit_reasons: [],
+            event_visit_count: 0,
+            visited_event_ids: [],
             family: { ...familyRecord },
             createdAt: new Date().toISOString(),
           });
@@ -668,6 +672,41 @@ function createInMemoryRepos() {
         },
       };
     },
+    async listVotersByVisitTypePaginated({
+      visitType,
+      partyCode,
+      search,
+      wardNo,
+      wardNos,
+      page = 1,
+      limit = 10,
+    } = {}) {
+      const isEvent = visitType === 'event';
+      const all = await this.listVoters({ partyCode, search, wardNo, wardNos });
+      const filtered = all
+        .filter((v) =>
+          isEvent ? (v.event_visit_count ?? 0) > 0 : (v.total_pr_visit_count ?? 0) > 0,
+        )
+        .sort((a, b) =>
+          isEvent
+            ? (b.event_visit_count ?? 0) - (a.event_visit_count ?? 0) || b.id - a.id
+            : (b.total_pr_visit_count ?? 0) - (a.total_pr_visit_count ?? 0) || b.id - a.id,
+        );
+      const total = filtered.length;
+      const totalPages = Math.ceil(total / limit);
+      const offset = (page - 1) * limit;
+      return {
+        data: filtered.slice(offset, offset + limit),
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages,
+          hasNextPage: page < totalPages,
+          hasPrevPage: page > 1,
+        },
+      };
+    },
     async findVoterById(id) {
       return voters.find((v) => v.id === id) ?? null;
     },
@@ -696,6 +735,7 @@ function createInMemoryRepos() {
         } else if (visitedByExecutiveId !== undefined && visitedByExecutiveId !== null) {
           target.visitedByExecutiveId = visitedByExecutiveId;
           target.visitedAt = new Date().toISOString();
+          target.total_pr_visit_count = (target.total_pr_visit_count ?? 0) + 1;
         } else if (!target.visitedAt) {
           target.visitedAt = new Date().toISOString();
         }
@@ -871,6 +911,34 @@ function createInMemoryRepos() {
       }
       return mapped;
     },
+    async getDashboardWardVerificationChart({ partyCode, search, zone } = {}) {
+      const wardList = await this.getDashboardWards({ partyCode, search, zone });
+      const wardsWithChartFields = wardList.map((w) => {
+        const wardNoStr = String(w.wardNo ?? w.id).trim();
+        const code = /^w-/i.test(wardNoStr)
+          ? wardNoStr.toUpperCase()
+          : /^\d+$/.test(wardNoStr)
+            ? `W-${wardNoStr.padStart(2, '0')}`
+            : `W-${wardNoStr}`;
+        return {
+          id: w.id,
+          wardNo: wardNoStr,
+          code,
+          name: w.name,
+          zone: w.zone,
+          totalElectors: w.totalElectors,
+          verifiedRoll: Math.max(0, w.totalElectors - w.pendingBloAudit),
+          pendingBloAudit: w.pendingBloAudit,
+          slaCompliance: w.slaCompliance,
+          eroOfficer: w.eroOfficer,
+        };
+      });
+      return {
+        partyCode: normalizePartyCode(partyCode) || null,
+        totalWards: wardsWithChartFields.length,
+        wards: wardsWithChartFields,
+      };
+    },
     async getDashboardVoterDistribution({ partyCode, wardNo, wardNos } = {}) {
       const code = normalizePartyCode(partyCode);
       const wardList = normalizeWardList(wardNos ?? wardNo);
@@ -897,6 +965,7 @@ let baseUrl;
 describe('Party -> Wards -> Families & Voters API', () => {
   before(async () => {
     const { adminRepo, voterRepo, fieldExecRepo } = createInMemoryRepos();
+    const eventVisits = new Set();
     const eventRepo = {
       async findById(id) {
         if (id === 1) return { id: 1, partyCode: 'PTY-DL-01', eventName: 'Sabha', place: 'Hall', location: 'Ward 24' };
@@ -909,7 +978,27 @@ describe('Party -> Wards -> Families & Voters API', () => {
         return null;
       },
       async markEventVisited(eventId, voterId) {
-        return { eventId, voterId, isVisited: true, visitedAt: new Date().toISOString() };
+        const key = `${eventId}:${voterId}`;
+        const isNew = !eventVisits.has(key);
+        eventVisits.add(key);
+        const voter = await voterRepo.findVoterById(voterId);
+        if (voter) {
+          if (!Array.isArray(voter.visited_event_ids)) voter.visited_event_ids = [];
+          if (!voter.visited_event_ids.includes(eventId)) {
+            voter.visited_event_ids.push(eventId);
+          }
+          if (isNew) {
+            voter.event_visit_count = (voter.event_visit_count ?? 0) + 1;
+          }
+        }
+        return {
+          eventId,
+          voterId,
+          isVisited: true,
+          visitedAt: new Date().toISOString(),
+          event_visit_count: voter?.event_visit_count ?? 1,
+          visited_event_ids: voter?.visited_event_ids ?? [eventId],
+        };
       },
     };
     const app = createApp({ adminRepo, voterRepo, fieldExecRepo, eventRepo });
@@ -1714,6 +1803,35 @@ describe('Party -> Wards -> Families & Voters API', () => {
     assert.equal(typeof dashWards[0].slaCompliance, 'number');
     assert.equal(typeof dashWards[0].eroOfficer, 'string');
 
+    const chartRes = await fetch(`${baseUrl}/api/admin/dashboard/ward-verification-chart`, {
+      headers: { Authorization: `Bearer ${dlAdminToken}` },
+    });
+    assert.equal(chartRes.status, 200);
+    const chartBody = await chartRes.json();
+    assert.equal(chartBody.partyCode, 'PTY-DL-01');
+    assert.equal(chartBody.totalWards, 2);
+    assert.equal(chartBody.wards.length, 2);
+    assert.equal(chartBody.wards[0].code, 'W-24');
+    assert.equal(
+      chartBody.wards[0].verifiedRoll + chartBody.wards[0].pendingBloAudit,
+      chartBody.wards[0].totalElectors,
+    );
+
+    const chartSearchRes = await fetch(
+      `${baseUrl}/api/admin/dashboard/ward-verification-chart?zone=Zone%20A&search=Shastri`,
+      { headers: { Authorization: `Bearer ${dlAdminToken}` } },
+    );
+    assert.equal(chartSearchRes.status, 200);
+    const chartSearchBody = await chartSearchRes.json();
+    assert.equal(chartSearchBody.wards.length, 1);
+    assert.equal(chartSearchBody.wards[0].name, 'Shastri Nagar - Ward 24');
+
+    const crossChartRes = await fetch(
+      `${baseUrl}/api/admin/dashboard/ward-verification-chart?partyCode=PTY-MH-02`,
+      { headers: { Authorization: `Bearer ${dlAdminToken}` } },
+    );
+    assert.equal(crossChartRes.status, 403);
+
     const dashDistRes = await fetch(`${baseUrl}/api/admin/dashboard/voter-distribution`, {
       headers: { Authorization: `Bearer ${dlAdminToken}` },
     });
@@ -1759,11 +1877,15 @@ describe('Party -> Wards -> Families & Voters API', () => {
     const spec = await specRes.json();
     assert.ok(spec.paths['/api/admin/dashboard/stats']);
     assert.ok(spec.paths['/api/admin/dashboard/wards']);
+    assert.ok(spec.paths['/api/admin/dashboard/ward-verification-chart']);
     assert.ok(spec.paths['/api/admin/dashboard/voter-distribution']);
     assert.ok(spec.paths['/api/admin/field-executives']);
     assert.ok(spec.paths['/api/admin/field-executives/{id}']);
     assert.ok(spec.paths['/api/admin/reports/stats']);
     assert.ok(spec.paths['/api/admin/reports/status-colors']);
+    assert.ok(spec.paths['/api/admin/voters/event-visits']);
+    assert.ok(spec.paths['/api/admin/voters/pr-visits']);
+    assert.ok(spec.paths['/api/admin/voters/pr-office-visits']);
     assert.deepEqual(
       spec.paths['/api/admin/reports/stats'].get.parameters.map((p) => p.name),
       ['wards', 'date', 'startDate', 'endDate'],
@@ -1829,6 +1951,56 @@ describe('Party -> Wards -> Families & Voters API', () => {
     const visitEventBody = await visitEventRes.json();
     assert.equal(visitEventBody.eventId, 1);
     assert.equal(visitEventBody.isVisited, true);
+    assert.equal(visitEventBody.event_visit_count, 1);
+
+    // Repeating same event visit does not double-count event_visit_count
+    const repeatVisitRes = await fetch(`${baseUrl}/api/voters/events/1/visit`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${voterLoginBody.token}` },
+    });
+    assert.equal(repeatVisitRes.status, 200);
+    assert.equal((await repeatVisitRes.json()).event_visit_count, 1);
+
+    const voterMeAfterVisitRes = await fetch(`${baseUrl}/api/voters/me`, {
+      headers: { Authorization: `Bearer ${voterLoginBody.token}` },
+    });
+    assert.equal(voterMeAfterVisitRes.status, 200);
+    const voterMeAfterVisit = await voterMeAfterVisitRes.json();
+    assert.equal(voterMeAfterVisit.voter.event_visit_count, 1);
+    assert.deepEqual(voterMeAfterVisit.voter.visited_event_ids, [1]);
+    assert.equal(typeof voterMeAfterVisit.voter.total_pr_visit_count, 'number');
+
+    // Admin routes: only voters with event_visit_count > 0 or total_pr_visit_count > 0 are returned (0 count excluded)
+    const adminEventVisitsRes = await fetch(
+      `${baseUrl}/api/admin/voters/event-visits?partyCode=PTY-DL-01`,
+      { headers: authHeaders },
+    );
+    assert.equal(adminEventVisitsRes.status, 200);
+    const adminEventVisitsBody = await adminEventVisitsRes.json();
+    assert.equal(adminEventVisitsBody.data.length, 1);
+    assert.equal(adminEventVisitsBody.data[0].epicNumber, 'DLX2400101');
+    assert.ok(adminEventVisitsBody.data.every((v) => v.event_visit_count > 0));
+
+    const adminPrVisitsRes = await fetch(
+      `${baseUrl}/api/admin/voters/pr-visits?partyCode=PTY-DL-01&limit=50`,
+      { headers: authHeaders },
+    );
+    assert.equal(adminPrVisitsRes.status, 200);
+    const adminPrVisitsBody = await adminPrVisitsRes.json();
+    assert.ok(adminPrVisitsBody.data.length > 0);
+    assert.ok(adminPrVisitsBody.data.every((v) => v.total_pr_visit_count > 0));
+    assert.ok(adminPrVisitsBody.pagination.total < 24);
+
+    const adminPrOfficeAliasRes = await fetch(
+      `${baseUrl}/api/admin/voters/pr-office-visits?partyCode=PTY-DL-01`,
+      { headers: authHeaders },
+    );
+    assert.equal(adminPrOfficeAliasRes.status, 200);
+
+    const voterUnauthEventVisitsRes = await fetch(`${baseUrl}/api/admin/voters/event-visits`, {
+      headers: { Authorization: `Bearer ${voterLoginBody.token}` },
+    });
+    assert.equal(voterUnauthEventVisitsRes.status, 401);
     const votersCheck = await votersCheckRes.json();
     assert.equal('hasVoted' in votersCheck.data[0], false);
 

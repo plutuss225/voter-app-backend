@@ -1,4 +1,5 @@
 import { pool } from '../config/db.js';
+import { formatIndianDateTime } from '../utils/dateTime.js';
 import {
   buildPaginationMeta,
   normalizePartyCode,
@@ -15,6 +16,7 @@ export function toPublicBooth(row) {
     wardId: row.ward_id,
     wardNo: row.ward_no ?? null,
     wardName: row.ward_name ?? null,
+    wardNameMr: row.ward_name_mr ?? null,
     boothCode: row.booth_code,
     boothNumber: row.booth_number,
     name: row.name,
@@ -25,8 +27,8 @@ export function toPublicBooth(row) {
     isActive: Boolean(row.is_active),
     familyCount: Number(row.family_count ?? 0),
     voterCount: Number(row.voter_count ?? 0),
-    createdAt: row.created_at ?? null,
-    updatedAt: row.updated_at ?? null,
+    createdAt: formatIndianDateTime(row.created_at),
+    updatedAt: formatIndianDateTime(row.updated_at),
   };
 }
 
@@ -56,9 +58,9 @@ export const boothRepository = {
     if (search) {
       const term = `%${search}%`;
       conditions.push(
-        '(b.booth_code LIKE ? OR b.booth_number LIKE ? OR b.name LIKE ? OR COALESCE(b.address, \'\') LIKE ? OR w.ward_no LIKE ? OR w.ward_name LIKE ? OR b.city LIKE ? OR b.state LIKE ? OR p.party_code LIKE ?)'
+        "(b.booth_code LIKE ? OR b.booth_number LIKE ? OR b.name LIKE ? OR COALESCE(b.address, '') LIKE ? OR w.ward_no LIKE ? OR w.ward_name LIKE ? OR COALESCE(w.ward_name_mr, '') LIKE ? OR b.city LIKE ? OR b.state LIKE ? OR p.party_code LIKE ?)"
       );
-      params.push(term, term, term, term, term, term, term, term, term);
+      params.push(term, term, term, term, term, term, term, term, term, term);
     }
 
     const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -96,6 +98,7 @@ export const boothRepository = {
          p.name AS party_name,
          w.ward_no,
          w.ward_name,
+         w.ward_name_mr,
          COUNT(DISTINCT f.id) AS family_count,
          COUNT(DISTINCT v.id) AS voter_count
        ${baseSql}
@@ -119,6 +122,7 @@ export const boothRepository = {
          p.name AS party_name,
          w.ward_no,
          w.ward_name,
+         w.ward_name_mr,
          COUNT(DISTINCT f.id) AS family_count,
          COUNT(DISTINCT v.id) AS voter_count
        FROM booths b
