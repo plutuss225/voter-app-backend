@@ -808,17 +808,40 @@ export const voterRepository = {
       params.push(normalizedParty);
     }
     if (search) {
-      const searchTerms = expandBilingualSearchTerms(search);
-      const perTermClauses = [];
-      for (const rawTerm of searchTerms) {
-        const term = `%${rawTerm}%`;
-        perTermClauses.push(
-          '(v.epic_number LIKE ? OR v.full_name LIKE ? OR v.relative_name LIKE ? OR v.mobile LIKE ? OR f.family_code LIKE ? OR f.head_name LIKE ? OR f.address_line LIKE ? OR f.polling_booth LIKE ? OR f.ward_no LIKE ? OR COALESCE(w.ward_name, \'\') LIKE ?)'
-        );
-        params.push(term, term, term, term, term, term, term, term, term, term);
-      }
-      if (perTermClauses.length > 0) {
-        conditions.push(`(${perTermClauses.join(' OR ')})`);
+      const trimmedSearch = search.trim();
+      if (/^[A-Za-z]{2,3}\d+/.test(trimmedSearch)) {
+        conditions.push('v.epic_number LIKE ?');
+        params.push(`${escapeLikePattern(trimmedSearch.toUpperCase())}%`);
+      } else if (/^\+?\d{4,}$/.test(trimmedSearch)) {
+        conditions.push('v.mobile LIKE ?');
+        params.push(`${escapeLikePattern(trimmedSearch)}%`);
+      } else {
+        const searchTerms = expandBilingualSearchTerms(trimmedSearch);
+        const ftTokens = [];
+        for (const rawTerm of searchTerms) {
+          const cleaned = rawTerm.replace(/[+\-><()~*"@]+/g, ' ').trim();
+          if (!cleaned) continue;
+          for (const word of cleaned.split(/\s+/)) {
+            if (word.length >= 3) {
+              ftTokens.push(`${word}*`);
+            }
+          }
+        }
+
+        if (ftTokens.length > 0) {
+          const booleanQuery = [...new Set(ftTokens)].slice(0, 12).join(' ');
+          conditions.push(
+            '(MATCH(v.epic_number, v.full_name, v.relative_name, v.mobile, v.area) AGAINST (? IN BOOLEAN MODE) OR MATCH(f.family_code, f.head_name, f.address_line, f.polling_booth) AGAINST (? IN BOOLEAN MODE))'
+          );
+          params.push(booleanQuery, booleanQuery);
+        } else {
+          // Short 1-2 char fallback using B-tree prefix index on full_name
+          const prefixClauses = searchTerms.slice(0, 4).map(() => 'v.full_name LIKE ?');
+          conditions.push(`(${prefixClauses.join(' OR ')})`);
+          for (const rawTerm of searchTerms.slice(0, 4)) {
+            params.push(`${escapeLikePattern(rawTerm)}%`);
+          }
+        }
       }
     }
     if (familyId !== undefined) {
@@ -1596,15 +1619,27 @@ export const voterRepository = {
            p.name AS party_name,
            w.ward_no,
            w.ward_name,
-           COUNT(DISTINCT v.id) AS total_electors,
-           COUNT(DISTINCT CASE WHEN v.status = 'pending' THEN v.id END) AS pending_blo_audit,
-           COUNT(DISTINCT COALESCE(NULLIF(TRIM(f.polling_booth), ''), w.polling_booth)) AS fallback_booths_count
+           COALESCE(vs.total_electors, 0) AS total_electors,
+           COALESCE(vs.pending_blo_audit, 0) AS pending_blo_audit,
+           GREATEST(COALESCE(fs.fallback_booths_count, 0), 1) AS fallback_booths_count
          FROM wards w
          INNER JOIN parties p ON p.id = w.party_id
-         LEFT JOIN families f ON f.ward_id = w.id
-         LEFT JOIN voters v ON v.ward_id = w.id
+         LEFT JOIN (
+           SELECT
+             ward_id,
+             COUNT(*) AS total_electors,
+             SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending_blo_audit
+           FROM voters
+           GROUP BY ward_id
+         ) vs ON vs.ward_id = w.id
+         LEFT JOIN (
+           SELECT
+             ward_id,
+             COUNT(DISTINCT NULLIF(TRIM(polling_booth), '')) AS fallback_booths_count
+           FROM families
+           GROUP BY ward_id
+         ) fs ON fs.ward_id = w.id
          ${whereClause}
-         GROUP BY w.id
          ORDER BY p.id ASC, CAST(w.ward_no AS UNSIGNED) ASC, w.ward_no ASC`,
         params
       ),

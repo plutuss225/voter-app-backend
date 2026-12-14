@@ -172,6 +172,8 @@ try {
       const serialNo = Number.parseInt(row.SR_NO, 10) || (i + j + 1);
       const area = String(row.VILLAGE_LOCAL || '').trim().slice(0, 150) || null;
 
+      const relationType = 'Other';
+
       values.push([
         partyId,
         wardId,
@@ -179,7 +181,7 @@ try {
         familyId,
         epic,
         fullName,
-        'Father',
+        relationType,
         relativeName,
         'Member',
         gender,
