@@ -1097,7 +1097,7 @@ export const voterRepository = {
               f.family_code, f.head_name, f.head_name_mr, f.house_no, f.address_line, f.address_line_mr,
               f.ward_no, f.polling_booth, f.constituency, f.city, f.state, f.pincode
        ${baseSql}
-       ORDER BY f.id ASC, v.serial_number ASC, v.id ASC`,
+       ORDER BY v.id ASC`,
       baseParams
     );
 
@@ -1116,7 +1116,7 @@ export const voterRepository = {
               f.family_code, f.head_name, f.head_name_mr, f.house_no, f.address_line, f.address_line_mr,
               f.ward_no, f.polling_booth, f.constituency, f.city, f.state, f.pincode
        ${baseSql}
-       ORDER BY f.id ASC, v.serial_number ASC, v.id ASC
+       ORDER BY v.id ASC
        LIMIT ? OFFSET ?`,
       [...baseParams, limit, offset]
     );
@@ -1277,7 +1277,7 @@ export const voterRepository = {
               f.family_code, f.head_name, f.head_name_mr, f.house_no, f.address_line, f.address_line_mr,
               f.ward_no, f.polling_booth, f.constituency, f.city, f.state, f.pincode
        ${baseSql}
-       ORDER BY f.id ASC, v.serial_number ASC, v.id ASC
+       ORDER BY v.id ASC
        LIMIT ? OFFSET ?`,
       [...baseParams, batch.limit, batch.offset]
     );
