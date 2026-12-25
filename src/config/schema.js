@@ -85,9 +85,29 @@ export async function initDatabaseSchema() {
   await ensureIndexExists('admins', 'idx_admins_party_id', 'INDEX idx_admins_party_id (party_id)');
 
   await pool.query(`
+    CREATE TABLE IF NOT EXISTS assemblies (
+      id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      party_id INT UNSIGNED NOT NULL,
+      assembly_code VARCHAR(32) NOT NULL,
+      assembly_no VARCHAR(30) NULL,
+      name VARCHAR(150) NOT NULL,
+      city VARCHAR(100) NULL,
+      state VARCHAR(100) NULL,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY uq_party_assembly_code (party_id, assembly_code),
+      INDEX idx_assemblies_party_id (party_id),
+      CONSTRAINT fk_assemblies_party
+        FOREIGN KEY (party_id) REFERENCES parties(id)
+        ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS wards (
       id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
       party_id INT UNSIGNED NOT NULL,
+      assembly_id INT UNSIGNED NULL,
       ward_no VARCHAR(30) NOT NULL,
       ward_name VARCHAR(150) NOT NULL,
       ward_name_mr VARCHAR(200) NULL,
@@ -103,9 +123,15 @@ export async function initDatabaseSchema() {
       INDEX idx_wards_party_id (party_id),
       CONSTRAINT fk_wards_party
         FOREIGN KEY (party_id) REFERENCES parties(id)
-        ON DELETE CASCADE
+        ON DELETE CASCADE,
+      CONSTRAINT fk_wards_assembly
+        FOREIGN KEY (assembly_id) REFERENCES assemblies(id)
+        ON DELETE SET NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+
+  await ensureColumnExists('wards', 'assembly_id', 'INT UNSIGNED NULL AFTER party_id');
+  await ensureIndexExists('wards', 'idx_wards_assembly_id', 'INDEX idx_wards_assembly_id (assembly_id)');
 
   await ensureColumnExists('wards', 'ward_name_mr', 'VARCHAR(200) NULL AFTER ward_name');
   await ensureColumnExists('wards', 'constituency_mr', 'VARCHAR(200) NULL AFTER constituency');

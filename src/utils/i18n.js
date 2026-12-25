@@ -325,7 +325,11 @@ export function languageMiddleware(req, res, next) {
   const lang = resolveLanguage(req);
   req.lang = lang;
 
+  if (lang === 'en') {
+    return next();
+  }
+
   const originalJson = res.json.bind(res);
   res.json = (body) => originalJson(localizePayload(body, lang));
-  next();
+  return next();
 }

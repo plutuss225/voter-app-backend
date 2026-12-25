@@ -38,10 +38,11 @@ export function createApp({ adminRepo, voterRepo, fieldExecRepo, boothRepo, even
     }
     return isProduction ? strictHelmet(req, res, next) : docsHelmet(req, res, next);
   });
+  const capacitorOrigins = ['https://localhost', 'http://localhost', 'capacitor://localhost'];
   const corsOptions = Array.isArray(env.corsOrigin)
     ? {
         origin(origin, callback) {
-          if (!origin || env.corsOrigin.includes(origin)) {
+          if (!origin || env.corsOrigin.includes(origin) || capacitorOrigins.includes(origin)) {
             return callback(null, true);
           }
           return callback(null, false);

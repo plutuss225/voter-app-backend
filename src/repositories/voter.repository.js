@@ -6,8 +6,9 @@ import {
   resolveVoterColorStatus,
 } from '../constants/voterStatus.js';
 import { formatIndianDateTime, sqlIndianTimestampExpr } from '../utils/dateTime.js';
-import { expandBilingualSearchTerms } from '../utils/transliterate.js';
+import { expandBilingualSearchTerms, expandFuzzyNameVariants } from '../utils/transliterate.js';
 import { escapeLikePattern } from '../utils/partyScope.js';
+import { getCachedValue, setCachedValue } from '../utils/statsCache.js';
 
 export function normalizeWardNo(wardNo) {
   if (typeof wardNo !== 'string' && typeof wardNo !== 'number') return '';
@@ -723,19 +724,203 @@ export const voterRepository = {
     };
   },
 
+  async listAssemblies({ partyCode, search } = {}) {
+    const conditions = [];
+    const params = [];
+    const normalizedParty = normalizePartyCode(partyCode);
+    if (normalizedParty) {
+      conditions.push('p.party_code = ?');
+      params.push(normalizedParty);
+    }
+    if (search) {
+      const term = `%${escapeLikePattern(search)}%`;
+      conditions.push('(a.assembly_code LIKE ? OR a.name LIKE ? OR COALESCE(a.assembly_no, \'\') LIKE ?)');
+      params.push(term, term, term);
+    }
+    const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const [rows] = await pool.query(
+      `SELECT a.*, p.party_code, COUNT(w.id) AS ward_count
+       FROM assemblies a
+       INNER JOIN parties p ON p.id = a.party_id
+       LEFT JOIN wards w ON w.assembly_id = a.id
+       ${whereClause}
+       GROUP BY a.id
+       ORDER BY a.id ASC`,
+      params
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      partyId: r.party_id,
+      partyCode: r.party_code,
+      assemblyCode: r.assembly_code,
+      assemblyNo: r.assembly_no ?? null,
+      name: r.name,
+      city: r.city ?? null,
+      state: r.state ?? null,
+      wardCount: Number(r.ward_count ?? 0),
+      createdAt: r.created_at ?? null,
+    }));
+  },
+
+  async listAssembliesWithVoterCount({ partyCode, search } = {}) {
+    const conditions = [];
+    const params = [];
+    const normalizedParty = normalizePartyCode(partyCode);
+    if (normalizedParty) {
+      conditions.push('p.party_code = ?');
+      params.push(normalizedParty);
+    }
+    if (search) {
+      const term = `%${escapeLikePattern(search)}%`;
+      conditions.push('(a.assembly_code LIKE ? OR a.name LIKE ? OR COALESCE(a.assembly_no, \'\') LIKE ?)');
+      params.push(term, term, term);
+    }
+    const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const [rows] = await pool.query(
+      `SELECT a.*, p.party_code,
+              COUNT(DISTINCT w.id) AS ward_count,
+              COALESCE(SUM(COALESCE(vw.voter_count, 0)), 0) AS voter_count
+       FROM assemblies a
+       INNER JOIN parties p ON p.id = a.party_id
+       LEFT JOIN wards w ON w.assembly_id = a.id
+       LEFT JOIN (
+         SELECT ward_id, COUNT(*) AS voter_count
+         FROM voters
+         GROUP BY ward_id
+       ) vw ON vw.ward_id = w.id
+       ${whereClause}
+       GROUP BY a.id
+       ORDER BY a.id ASC`,
+      params
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      partyId: r.party_id,
+      partyCode: r.party_code,
+      assemblyCode: r.assembly_code,
+      assemblyNo: r.assembly_no ?? null,
+      name: r.name,
+      city: r.city ?? null,
+      state: r.state ?? null,
+      wardCount: Number(r.ward_count ?? 0),
+      voterCount: Number(r.voter_count ?? 0),
+      createdAt: r.created_at ?? null,
+    }));
+  },
+
+  async listWardsByAssemblyId(assemblyId, { search } = {}) {
+    const assembly = await this.findAssemblyById(assemblyId);
+    if (!assembly) return null;
+
+    const conditions = ['w.assembly_id = ?'];
+    const params = [assemblyId];
+    if (search) {
+      const term = `%${escapeLikePattern(search)}%`;
+      conditions.push('(w.ward_no LIKE ? OR w.ward_name LIKE ? OR COALESCE(w.ward_name_mr, \'\') LIKE ?)');
+      params.push(term, term, term);
+    }
+
+    const [rows] = await pool.query(
+      `SELECT w.*, COALESCE(vw.voter_count, 0) AS voter_count
+       FROM wards w
+       LEFT JOIN (
+         SELECT ward_id, COUNT(*) AS voter_count
+         FROM voters
+         GROUP BY ward_id
+       ) vw ON vw.ward_id = w.id
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY CAST(NULLIF(REGEXP_REPLACE(w.ward_no, '[^0-9]', ''), '') AS UNSIGNED) ASC, w.ward_no ASC`,
+      params
+    );
+
+    return {
+      assembly: {
+        id: assembly.id,
+        partyId: assembly.partyId,
+        partyCode: assembly.partyCode,
+        assemblyCode: assembly.assemblyCode,
+        assemblyNo: assembly.assemblyNo,
+        name: assembly.name,
+      },
+      data: rows.map((w) => ({
+        id: w.id,
+        partyId: w.party_id,
+        assemblyId: w.assembly_id ?? null,
+        wardNo: w.ward_no,
+        wardName: w.ward_name,
+        wardNameMr: w.ward_name_mr ?? null,
+        pollingBooth: w.polling_booth,
+        constituency: w.constituency,
+        city: w.city,
+        state: w.state,
+        pincode: w.pincode,
+        voterCount: Number(w.voter_count ?? 0),
+      })),
+    };
+  },
+
+  async findAssemblyById(id) {
+    const [rows] = await pool.query(
+      `SELECT a.*, p.party_code
+       FROM assemblies a
+       INNER JOIN parties p ON p.id = a.party_id
+       WHERE a.id = ? LIMIT 1`,
+      [id]
+    );
+    const a = rows[0];
+    if (!a) return null;
+    const [wardRows] = await pool.query(
+      'SELECT * FROM wards WHERE assembly_id = ? ORDER BY CAST(ward_no AS UNSIGNED) ASC, ward_no ASC',
+      [id]
+    );
+    return {
+      id: a.id,
+      partyId: a.party_id,
+      partyCode: a.party_code,
+      assemblyCode: a.assembly_code,
+      assemblyNo: a.assembly_no ?? null,
+      name: a.name,
+      city: a.city ?? null,
+      state: a.state ?? null,
+      wards: wardRows.map((w) => ({
+        id: w.id,
+        partyId: w.party_id,
+        assemblyId: w.assembly_id ?? null,
+        wardNo: w.ward_no,
+        wardName: w.ward_name,
+        pollingBooth: w.polling_booth,
+        constituency: w.constituency,
+        city: w.city,
+        state: w.state,
+        pincode: w.pincode,
+      })),
+      createdAt: a.created_at ?? null,
+    };
+  },
+
+  async createAssembly({ partyId, assemblyCode, assemblyNo = null, name, city = null, state = null }) {
+    const [result] = await pool.query(
+      `INSERT INTO assemblies (party_id, assembly_code, assembly_no, name, city, state)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [partyId, assemblyCode.trim().toUpperCase(), assemblyNo, name.trim(), city, state]
+    );
+    return this.findAssemblyById(result.insertId);
+  },
+
   async createWard(
     partyCode,
-    { wardNo, wardName, wardNameMr = null, pollingBooth, constituency, constituencyMr = null, city, state, pincode }
+    { wardNo, wardName, wardNameMr = null, pollingBooth, constituency, constituencyMr = null, city, state, pincode, assemblyId = null }
   ) {
     const party = await this.findPartyByCode(partyCode);
     if (!party) return null;
 
     const normalizedWard = normalizeWardNo(wardNo);
     await pool.query(
-      `INSERT INTO wards (party_id, ward_no, ward_name, ward_name_mr, polling_booth, constituency, constituency_mr, city, state, pincode)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO wards (party_id, assembly_id, ward_no, ward_name, ward_name_mr, polling_booth, constituency, constituency_mr, city, state, pincode)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         party.id,
+        assemblyId,
         normalizedWard,
         wardName,
         wardNameMr,
@@ -945,6 +1130,124 @@ export const voterRepository = {
     };
   },
 
+  async advanceSearchVoters({
+    partyCode,
+    name,
+    middleName,
+    surname,
+    voterId,
+    address,
+    age,
+    wardNo,
+    wardName,
+    page = 1,
+    limit = 20,
+  } = {}) {
+    const conditions = [];
+    const params = [];
+
+    const normalizedParty = normalizePartyCode(partyCode);
+    if (normalizedParty) {
+      conditions.push('p.party_code = ?');
+      params.push(normalizedParty);
+    }
+
+    const addFuzzyFullNameClause = (rawTerm) => {
+      const bilingual = expandBilingualSearchTerms(rawTerm.trim());
+      const allVariants = new Set();
+      for (const t of bilingual) {
+        allVariants.add(t);
+        for (const fv of expandFuzzyNameVariants(t)) {
+          allVariants.add(fv);
+        }
+      }
+      const tokens = Array.from(allVariants)
+        .map((t) => t.replace(/[+\-><()~*"@]+/g, ' ').trim())
+        .filter((t) => t.length >= 2)
+        .slice(0, 10);
+
+      if (tokens.length === 0) return;
+      const ftQuery = tokens.filter((t) => t.length >= 3).map((t) => `${t}*`).join(' ');
+      if (ftQuery) {
+        conditions.push(
+          '(MATCH(v.epic_number, v.full_name, v.relative_name, v.mobile, v.area) AGAINST (? IN BOOLEAN MODE) OR SOUNDEX(v.full_name) = SOUNDEX(?))'
+        );
+        params.push(ftQuery, rawTerm.trim());
+      } else {
+        const likes = tokens.map(() => 'v.full_name LIKE ?');
+        conditions.push(`(${likes.join(' OR ')})`);
+        for (const t of tokens) params.push(`%${escapeLikePattern(t)}%`);
+      }
+    };
+
+    if (name) addFuzzyFullNameClause(name);
+    if (middleName) {
+      const terms = [...new Set([...expandBilingualSearchTerms(middleName), ...expandFuzzyNameVariants(middleName)])].slice(0, 8);
+      conditions.push(`(${terms.map(() => '(v.full_name LIKE ? OR v.relative_name LIKE ?)').join(' OR ')})`);
+      for (const t of terms) {
+        const p = `%${escapeLikePattern(t)}%`;
+        params.push(p, p);
+      }
+    }
+    if (surname) {
+      const terms = [...new Set([...expandBilingualSearchTerms(surname), ...expandFuzzyNameVariants(surname)])].slice(0, 8);
+      conditions.push(`(${terms.map(() => 'v.full_name LIKE ?').join(' OR ')})`);
+      for (const t of terms) {
+        params.push(`%${escapeLikePattern(t)}%`);
+      }
+    }
+    if (voterId) {
+      conditions.push('v.epic_number LIKE ?');
+      params.push(`${escapeLikePattern(voterId.trim().toUpperCase())}%`);
+    }
+    if (address) {
+      const term = `%${escapeLikePattern(address.trim())}%`;
+      conditions.push('(f.address_line LIKE ? OR f.house_no LIKE ? OR COALESCE(v.area, \'\') LIKE ? OR f.polling_booth LIKE ?)');
+      params.push(term, term, term, term);
+    }
+    if (age !== undefined) {
+      conditions.push('v.age = ?');
+      params.push(age);
+    }
+    if (wardNo) {
+      conditions.push('f.ward_no = ?');
+      params.push(normalizeWardNo(wardNo));
+    }
+    if (wardName) {
+      const term = `%${escapeLikePattern(wardName.trim())}%`;
+      conditions.push('(w.ward_name LIKE ? OR COALESCE(w.ward_name_mr, \'\') LIKE ?)');
+      params.push(term, term);
+    }
+
+    const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const baseSql = `
+      FROM voters v
+      INNER JOIN families f ON f.id = v.family_id
+      LEFT JOIN parties p ON p.id = v.party_id
+      LEFT JOIN wards w ON w.id = v.ward_id
+      ${whereClause}
+    `;
+    const offset = (page - 1) * limit;
+
+    const [[countRows], [rows]] = await Promise.all([
+      pool.query(`SELECT COUNT(*) AS total ${baseSql}`, params),
+      pool.query(
+        `SELECT v.*, p.party_code, w.ward_name, f.family_code, f.head_name, f.house_no, f.address_line,
+                f.ward_no, f.polling_booth, f.constituency, f.city, f.state, f.pincode
+         ${baseSql}
+         ORDER BY v.id ASC
+         LIMIT ? OFFSET ?`,
+        [...params, limit, offset]
+      ),
+    ]);
+    const total = Number(countRows[0]?.total ?? 0);
+
+    return {
+      data: rows.map(toPublicVoter),
+      pagination: buildPaginationMeta(page, limit, total),
+    };
+  },
+
   buildVoterQueryParts({
     partyCode,
     search,
@@ -956,6 +1259,8 @@ export const voterRepository = {
     wardIds,
     wardNo,
     wardNos,
+    assemblyId,
+    assembly,
     startDate,
     endDate,
     colorCode,
@@ -1018,6 +1323,16 @@ export const voterRepository = {
     if (city) {
       conditions.push('f.city = ?');
       params.push(city);
+    }
+    if (assemblyId !== undefined) {
+      conditions.push('w.assembly_id = ?');
+      params.push(assemblyId);
+    } else if (assembly) {
+      const term = `%${escapeLikePattern(assembly)}%`;
+      conditions.push(
+        'w.assembly_id IN (SELECT id FROM assemblies WHERE assembly_no = ? OR assembly_code = ? OR name LIKE ?)'
+      );
+      params.push(assembly, assembly.toUpperCase(), term);
     }
     if (wardId !== undefined) {
       conditions.push('v.ward_id = ?');
@@ -1196,6 +1511,8 @@ export const voterRepository = {
 
   async listExecutiveVotersScroll({
     partyCode,
+    assemblyId,
+    assembly,
     wardName,
     wardNo,
     search,
@@ -1215,7 +1532,7 @@ export const voterRepository = {
        FROM wards w
        INNER JOIN parties p ON p.id = w.party_id
        WHERE p.party_code = ?
-       ORDER BY CAST(w.ward_no AS UNSIGNED) ASC, w.ward_no ASC`,
+       ORDER BY CAST(NULLIF(REGEXP_REPLACE(w.ward_no, '[^0-9]', ''), '') AS UNSIGNED) ASC, w.ward_no ASC`,
       [normalizedParty]
     );
 
@@ -1248,6 +1565,7 @@ export const voterRepository = {
       const normalizedWard = normalizeWardNo(wardNo);
       const found = partyWards.find((w) => w.ward_no === normalizedWard);
       if (found) {
+        wardIds = [found.id];
         resolvedWard = {
           id: found.id,
           partyCode: normalizedParty,
@@ -1260,6 +1578,8 @@ export const voterRepository = {
 
     const { baseSql, baseParams } = this.buildVoterQueryParts({
       partyCode: normalizedParty,
+      assemblyId,
+      assembly,
       wardIds,
       wardNo: wardIds ? undefined : wardNo,
       search,
@@ -2174,7 +2494,7 @@ export const voterRepository = {
        FROM wards w
        INNER JOIN parties p ON p.id = w.party_id
        WHERE p.party_code = ?
-       ORDER BY CAST(w.ward_no AS UNSIGNED) ASC, w.ward_no ASC`,
+       ORDER BY CAST(NULLIF(REGEXP_REPLACE(w.ward_no, '[^0-9]', ''), '') AS UNSIGNED) ASC, w.ward_no ASC`,
       [normalizedParty]
     );
 
@@ -2191,6 +2511,10 @@ export const voterRepository = {
   },
 
   async getExecutiveWardStats({ partyCode, wardName, wardNo } = {}) {
+    const cacheKey = `${String(partyCode || 'ALL').toUpperCase()}:wardStats:${wardName || ''}:${wardNo || ''}`;
+    const cached = getCachedValue(cacheKey);
+    if (cached !== undefined) return cached;
+
     const { normalizedParty, matchedWards } = await this.resolvePartyWardsFilter({
       partyCode,
       wardName,
@@ -2208,40 +2532,39 @@ export const voterRepository = {
     }
 
     const wardIds = matchedWards.map((w) => w.id);
-    const [rows] = await pool.query(
+    const [statRows] = await pool.query(
       `SELECT
-         w.id AS ward_id,
-         w.ward_no,
-         w.ward_name,
-         w.ward_name_mr,
-         COUNT(v.id) AS total_voters,
+         v.ward_id,
+         COUNT(*) AS total_voters,
          COALESCE(SUM(CASE WHEN v.is_visited = 1 THEN 1 ELSE 0 END), 0) AS visited_voters,
          COALESCE(SUM(CASE WHEN v.status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_voters
-       FROM wards w
-       LEFT JOIN voters v ON v.ward_id = w.id
-       WHERE w.id IN (${wardIds.map(() => '?').join(', ')})
-       GROUP BY w.id
-       ORDER BY CAST(w.ward_no AS UNSIGNED) ASC, w.ward_no ASC`,
+       FROM voters v
+       WHERE v.ward_id IN (${wardIds.map(() => '?').join(', ')})
+       GROUP BY v.ward_id`,
       wardIds
     );
 
-    const byWard = rows.map((row) => ({
-      wardId: Number(row.ward_id),
-      wardNo: row.ward_no,
-      wardName: row.ward_name,
-      wardNameMr: row.ward_name_mr ?? null,
-      totalVoters: Number(row.total_voters ?? 0),
-      visitedVoters: Number(row.visited_voters ?? 0),
-      pendingVoters: Number(row.pending_voters ?? 0),
-    }));
+    const statsByWardId = new Map(statRows.map((r) => [Number(r.ward_id), r]));
+    const byWard = matchedWards.map((w) => {
+      const s = statsByWardId.get(Number(w.id));
+      return {
+        wardId: Number(w.id),
+        wardNo: w.ward_no,
+        wardName: w.ward_name,
+        wardNameMr: w.ward_name_mr ?? null,
+        totalVoters: Number(s?.total_voters ?? 0),
+        visitedVoters: Number(s?.visited_voters ?? 0),
+        pendingVoters: Number(s?.pending_voters ?? 0),
+      };
+    });
 
-    return {
+    return setCachedValue(cacheKey, {
       partyCode: normalizedParty || null,
       totalVoters: byWard.reduce((sum, w) => sum + w.totalVoters, 0),
       visitedVoters: byWard.reduce((sum, w) => sum + w.visitedVoters, 0),
       pendingVoters: byWard.reduce((sum, w) => sum + w.pendingVoters, 0),
       byWard,
-    };
+    });
   },
 
   async getExecutiveWardProgress({ partyCode, wardName, wardNo } = {}) {
@@ -2292,7 +2615,7 @@ export const voterRepository = {
        LEFT JOIN voters v ON v.ward_id = w.id
        WHERE w.id IN (${wardIds.map(() => '?').join(', ')})
        GROUP BY w.id
-       ORDER BY CAST(w.ward_no AS UNSIGNED) ASC, w.ward_no ASC`,
+       ORDER BY CAST(NULLIF(REGEXP_REPLACE(w.ward_no, '[^0-9]', ''), '') AS UNSIGNED) ASC, w.ward_no ASC`,
       wardIds
     );
 
@@ -2333,6 +2656,10 @@ export const voterRepository = {
   },
 
   async getExecutiveAreaProgress({ partyCode, wardName, wardNo } = {}) {
+    const cacheKey = `${String(partyCode || 'ALL').toUpperCase()}:areaProgress:${wardName || ''}:${wardNo || ''}`;
+    const cached = getCachedValue(cacheKey);
+    if (cached !== undefined) return cached;
+
     const { normalizedParty, matchedWards, isFiltered } = await this.resolvePartyWardsFilter({
       partyCode,
       wardName,
@@ -2343,23 +2670,33 @@ export const voterRepository = {
       return [];
     }
 
-    const { baseSql, baseParams } = this.buildVoterQueryParts({
-      partyCode: normalizedParty,
-      wardIds: isFiltered ? matchedWards.map((w) => w.id) : undefined,
-    });
+    const areaConditions = [];
+    const areaParams = [];
+    if (normalizedParty) {
+      areaConditions.push('p.party_code = ?');
+      areaParams.push(normalizedParty);
+    }
+    if (isFiltered && matchedWards.length > 0) {
+      areaConditions.push(`v.ward_id IN (${matchedWards.map(() => '?').join(', ')})`);
+      areaParams.push(...matchedWards.map((w) => w.id));
+    }
+    const areaWhere = areaConditions.length ? `WHERE ${areaConditions.join(' AND ')}` : '';
 
     const [rows] = await pool.query(
       `SELECT
-         TRIM(f.address_line) AS area_name,
-         COUNT(v.id) AS total_count,
+         COALESCE(NULLIF(TRIM(v.area), ''), 'Unknown') AS area_name,
+         COUNT(*) AS total_count,
          COALESCE(SUM(CASE WHEN v.is_visited = 1 THEN 1 ELSE 0 END), 0) AS visited_count
-       ${baseSql}
-       GROUP BY TRIM(f.address_line)
-       ORDER BY total_count DESC, area_name ASC`,
-      baseParams
+       FROM voters v
+       LEFT JOIN parties p ON p.id = v.party_id
+       ${areaWhere}
+       GROUP BY area_name
+       ORDER BY total_count DESC, area_name ASC
+       LIMIT 50`,
+      areaParams
     );
 
-    return rows.map((row) => {
+    return setCachedValue(cacheKey, rows.map((row) => {
       const totalCount = Number(row.total_count ?? 0);
       const visitedCount = Number(row.visited_count ?? 0);
       return {
@@ -2368,7 +2705,7 @@ export const voterRepository = {
         visitedCount,
         totalCount,
       };
-    });
+    }));
   },
 
   /**
