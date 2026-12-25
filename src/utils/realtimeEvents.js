@@ -1,3 +1,5 @@
+import { invalidatePartyStatsCache } from './statsCache.js';
+
 const clients = new Set();
 
 /**
@@ -29,6 +31,7 @@ export function registerSseClient(res, { partyCode = null, actorType, userId }) 
  * Broadcasts a voter update event to all connected clients in the same party (or global admins).
  */
 export function broadcastVoterUpdate({ partyCode, action, voter }) {
+  invalidatePartyStatsCache(partyCode);
   if (!partyCode || clients.size === 0) return;
 
   const payload = JSON.stringify({

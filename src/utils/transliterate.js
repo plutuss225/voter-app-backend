@@ -234,6 +234,36 @@ function transliterateDevanagariWord(word) {
   return variants;
 }
 
+/**
+ * Generates common phonetic/spelling mismatch variants for Indian names (e.g. sumit <-> sumeet, pooja <-> puja).
+ */
+export function expandFuzzyNameVariants(input) {
+  if (typeof input !== 'string' || !input.trim()) return [];
+  const base = input.trim().toLowerCase();
+  const variants = new Set([base]);
+
+  const rules = [
+    [/ee/g, 'i'],
+    [/i/g, 'ee'],
+    [/oo/g, 'u'],
+    [/u/g, 'oo'],
+    [/ph/g, 'f'],
+    [/f/g, 'ph'],
+    [/sh/g, 's'],
+    [/v/g, 'w'],
+    [/w/g, 'v'],
+    [/z/g, 'j'],
+    [/([bcdfghjklmnpqrstvwxyz])\1+/g, '$1'],
+  ];
+
+  for (const [pattern, replacement] of rules) {
+    const next = base.replace(pattern, replacement);
+    if (next && next !== base) variants.add(next);
+  }
+
+  return Array.from(variants).slice(0, 8);
+}
+
 export function devanagariToLatinVariants(text) {
   if (typeof text !== 'string' || !text.trim()) return [];
   const words = normalizeDevanagariDigits(text.trim()).split(/\s+/);

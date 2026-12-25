@@ -12,6 +12,7 @@ import { normalizePartyCode, voterRepository } from '../repositories/voter.repos
 import { createAuthenticateAdmin, createAuthenticateFieldExecutive } from '../middleware/auth.js';
 import { createAuthRateLimiter } from '../middleware/rateLimiter.js';
 import { broadcastVoterUpdate } from '../utils/realtimeEvents.js';
+import { getCachedValue, setCachedValue } from '../utils/statsCache.js';
 import {
   DEFAULT_STAFF_ROLE,
   STAFF_ROLES,
@@ -411,6 +412,10 @@ export function createFieldExecutiveRouter(
    *         description: Party not found
    */
   router.get('/my-party', authenticateFieldExecutive, async (req, res) => {
+    const cacheKey = `${req.fieldExecutive.partyCode}:myParty`;
+    const cached = getCachedValue(cacheKey);
+    if (cached !== undefined) return res.json(cached);
+
     const [party, stats] = await Promise.all([
       voterRepo.findPartyByCode(req.fieldExecutive.partyCode),
       typeof voterRepo.getPartyStats === 'function'
@@ -420,10 +425,12 @@ export function createFieldExecutiveRouter(
     if (!party) {
       return res.status(404).json({ error: 'Assigned party not found' });
     }
-    return res.json({
-      ...party,
-      stats,
-    });
+    return res.json(
+      setCachedValue(cacheKey, {
+        ...party,
+        stats,
+      })
+    );
   });
 
   /**
@@ -542,8 +549,24 @@ export function createFieldExecutiveRouter(
         ? req.query.search.trim()
         : undefined;
 
+    const rawAssemblyId = req.query.assemblyId;
+    let assemblyId;
+    if (rawAssemblyId !== undefined && rawAssemblyId !== '') {
+      assemblyId = parsePositiveInt(rawAssemblyId);
+      if (!assemblyId) {
+        return res.status(400).json({ error: 'assemblyId must be a positive integer' });
+      }
+    }
+    const assembly =
+      typeof (req.query.assemblyNo ?? req.query.assembly) === 'string' &&
+      (req.query.assemblyNo ?? req.query.assembly).trim()
+        ? (req.query.assemblyNo ?? req.query.assembly).trim()
+        : undefined;
+
     const result = await voterRepo.listExecutiveVotersScroll({
       partyCode: req.fieldExecutive.partyCode,
+      assemblyId,
+      assembly,
       wardName,
       wardNo,
       search,
@@ -555,7 +578,21 @@ export function createFieldExecutiveRouter(
       offset,
       limit,
     });
-    return res.json(result);
+    return res.json({
+      ...result,
+      data: (result.data ?? []).map((v) => ({
+        id: v.id,
+        fullName: v.fullName,
+        ...(v.fullNameMr !== undefined ? { fullNameMr: v.fullNameMr } : {}),
+        relativeName: v.relativeName,
+        ...(v.relativeNameMr !== undefined ? { relativeNameMr: v.relativeNameMr } : {}),
+        ...(v.wardNameMr !== undefined ? { wardNameMr: v.wardNameMr } : {}),
+        age: v.age,
+        gender: v.gender,
+        epicNumber: v.epicNumber,
+        voterId: v.epicNumber,
+      })),
+    });
   });
 
   async function handleEventVisitUpdate(req, res, { requireEventId = false } = {}) {
@@ -865,6 +902,115 @@ export function createFieldExecutiveRouter(
    *       404:
    *         description: Voter not found
    */
+  /**
+   * @openapi
+   * /api/field-executives/voters/advance-search:
+   *   get:
+   *     summary: Advance voter search by name, middleName, surname, voterId, address, age, or ward with fuzzy spelling matching
+   *     tags: [Field Executives]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: query
+   *         name: name
+   *         schema:
+   *           type: string
+   *         description: First/full name (supports fuzzy spelling e.g. sumit <-> sumeet)
+   *       - in: query
+   *         name: middleName
+   *         schema:
+   *           type: string
+   *       - in: query
+   *         name: surname
+   *         schema:
+   *           type: string
+   *       - in: query
+   *         name: voterId
+   *         schema:
+   *           type: string
+   *       - in: query
+   *         name: address
+   *         schema:
+   *           type: string
+   *       - in: query
+   *         name: age
+   *         schema:
+   *           type: integer
+   *       - in: query
+   *         name: wardNo
+   *         schema:
+   *           type: string
+   *       - in: query
+   *         name: wardName
+   *         schema:
+   *           type: string
+   *       - in: query
+   *         name: page
+   *         schema:
+   *           type: integer
+   *           default: 1
+   *       - in: query
+   *         name: limit
+   *         schema:
+   *           type: integer
+   *           default: 20
+   *     responses:
+   *       200:
+   *         description: Matching voters with pagination
+   *       400:
+   *         description: Invalid query parameter
+   *       401:
+   *         description: Unauthorized
+   */
+  router.get('/voters/advance-search', authenticateFieldExecutive, async (req, res) => {
+    let age;
+    if (req.query.age !== undefined && req.query.age !== '') {
+      age = parsePositiveInt(req.query.age);
+      if (!age) {
+        return res.status(400).json({ error: 'age must be a positive integer' });
+      }
+    }
+
+    const page = req.query.page !== undefined ? parsePositiveInt(req.query.page) : 1;
+    if (!page) return res.status(400).json({ error: 'page must be a positive integer' });
+
+    const limit = req.query.limit !== undefined ? parsePositiveInt(req.query.limit) : 20;
+    if (!limit || limit > 100) {
+      return res.status(400).json({ error: 'limit must be an integer between 1 and 100' });
+    }
+
+    const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+
+    const result = await voterRepo.advanceSearchVoters({
+      partyCode: req.fieldExecutive.partyCode,
+      name: str(req.query.name),
+      middleName: str(req.query.middleName),
+      surname: str(req.query.surname),
+      voterId: str(req.query.voterId ?? req.query.epicNumber),
+      address: str(req.query.address),
+      age,
+      wardNo: str(req.query.wardNo ?? req.query.ward),
+      wardName: str(req.query.wardName),
+      page,
+      limit,
+    });
+    return res.json({
+      ...result,
+      data: (result.data ?? []).map((v) => ({
+        id: v.id,
+        fullName: v.fullName,
+        ...(v.fullNameMr !== undefined ? { fullNameMr: v.fullNameMr } : {}),
+        relativeName: v.relativeName,
+        ...(v.relativeNameMr !== undefined ? { relativeNameMr: v.relativeNameMr } : {}),
+        ...(v.wardNameMr !== undefined ? { wardNameMr: v.wardNameMr } : {}),
+        age: v.age,
+        gender: v.gender,
+        epicNumber: v.epicNumber,
+        voterId: v.epicNumber,
+      })),
+    });
+  });
+
   router.get('/voters/:id', authenticateFieldExecutive, async (req, res) => {
     const voterId = parsePositiveInt(req.params.id);
     if (!voterId) {
@@ -1511,6 +1657,116 @@ export function createFieldExecutiveRouter(
   router.get('/areas', authenticateFieldExecutive, async (req, res) => {
     const areas = await voterRepo.listExecutiveAreas(parseExecutiveWardFilter(req));
     return res.json({ areas });
+  });
+
+  /**
+   * @openapi
+   * /api/field-executives/assemblies:
+   *   get:
+   *     summary: Get assembly list with ward and voter counts for the field executive's party
+   *     tags: [Field Executives]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: query
+   *         name: search
+   *         schema:
+   *           type: string
+   *         description: Optional search by assembly code, assembly number, or assembly name
+   *     responses:
+   *       200:
+   *         description: List of assemblies with wardCount and voterCount
+   *         content:
+   *           application/json:
+   *             schema:
+   *               type: object
+   *               properties:
+   *                 data:
+   *                   type: array
+   *                   items:
+   *                     type: object
+   *                     properties:
+   *                       id:
+   *                         type: integer
+   *                       partyId:
+   *                         type: integer
+   *                       partyCode:
+   *                         type: string
+   *                       assemblyCode:
+   *                         type: string
+   *                       assemblyNo:
+   *                         type: string
+   *                         nullable: true
+   *                       name:
+   *                         type: string
+   *                       city:
+   *                         type: string
+   *                         nullable: true
+   *                       state:
+   *                         type: string
+   *                         nullable: true
+   *                       wardCount:
+   *                         type: integer
+   *                       voterCount:
+   *                         type: integer
+   *       401:
+   *         description: Unauthorized
+   */
+  router.get('/assemblies', authenticateFieldExecutive, async (req, res) => {
+    const assemblies = await voterRepo.listAssembliesWithVoterCount({
+      partyCode: req.fieldExecutive.partyCode,
+      search: typeof req.query.search === 'string' && req.query.search.trim() ? req.query.search.trim() : undefined,
+    });
+    return res.json({ data: assemblies });
+  });
+
+  /**
+   * @openapi
+   * /api/field-executives/assemblies/{id}/wards:
+   *   get:
+   *     summary: Get ward list by assembly ID with voter counts
+   *     tags: [Field Executives]
+   *     security:
+   *       - BearerAuth: []
+   *     parameters:
+   *       - in: path
+   *         name: id
+   *         required: true
+   *         schema:
+   *           type: integer
+   *       - in: query
+   *         name: search
+   *         schema:
+   *           type: string
+   *     responses:
+   *       200:
+   *         description: Assembly info and list of wards with voterCount
+   *       400:
+   *         description: Invalid assembly ID
+   *       401:
+   *         description: Unauthorized
+   *       403:
+   *         description: Forbidden for another party
+   *       404:
+   *         description: Assembly not found
+   */
+  router.get('/assemblies/:id/wards', authenticateFieldExecutive, async (req, res) => {
+    const assemblyId = parsePositiveInt(req.params.id);
+    if (!assemblyId) {
+      return res.status(400).json({ error: 'Valid numeric assembly ID is required' });
+    }
+
+    const result = await voterRepo.listWardsByAssemblyId(assemblyId, {
+      search: typeof req.query.search === 'string' && req.query.search.trim() ? req.query.search.trim() : undefined,
+    });
+    if (!result) {
+      return res.status(404).json({ error: 'Assembly not found' });
+    }
+    if (!ensureResourceMatchesActorParty(req, res, result.assembly.partyCode)) {
+      return undefined;
+    }
+
+    return res.json(result);
   });
 
   router.get('/reports/stats', authenticateFieldExecutive, async (req, res) => {

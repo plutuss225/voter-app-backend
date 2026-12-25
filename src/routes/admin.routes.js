@@ -1429,6 +1429,100 @@ export function createAdminRouter(
     return res.json(result);
   });
 
+  router.get('/assemblies', authenticateAdmin, async (req, res) => {
+    const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
+    if (partyCode === null) return undefined;
+
+    const assemblies = await voterRepo.listAssemblies({
+      partyCode,
+      search: typeof req.query.search === 'string' ? req.query.search.trim() : undefined,
+    });
+    return res.json({ data: assemblies });
+  });
+
+  router.post('/assemblies', authenticateAdmin, async (req, res) => {
+    const body = req.body ?? {};
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    const assemblyCode = typeof body.assemblyCode === 'string' ? body.assemblyCode.trim().toUpperCase() : '';
+    const assemblyNo = typeof body.assemblyNo === 'string' && body.assemblyNo.trim() ? body.assemblyNo.trim() : null;
+    if (!name || !assemblyCode) {
+      return res.status(400).json({ error: 'name and assemblyCode are required' });
+    }
+
+    const scopedPartyCode = resolveScopedPartyCode(req, res, body.partyCode);
+    if (scopedPartyCode === null) return undefined;
+
+    let partyId = req.admin.partyId ?? null;
+    if (!partyId && scopedPartyCode) {
+      const party = await voterRepo.findPartyByCode(scopedPartyCode);
+      if (!party) return res.status(404).json({ error: `Party not found for partyCode ${scopedPartyCode}` });
+      partyId = party.id;
+    }
+    if (!partyId) {
+      return res.status(400).json({ error: 'partyCode is required for global admins' });
+    }
+
+    const created = await voterRepo.createAssembly({
+      partyId,
+      assemblyCode,
+      assemblyNo,
+      name,
+      city: typeof body.city === 'string' && body.city.trim() ? body.city.trim() : null,
+      state: typeof body.state === 'string' && body.state.trim() ? body.state.trim() : null,
+    });
+    return res.status(201).json(created);
+  });
+
+  router.get('/assemblies/:id', authenticateAdmin, async (req, res) => {
+    const assemblyId = parsePositiveInt(req.params.id);
+    if (!assemblyId) return res.status(400).json({ error: 'Valid numeric assembly ID is required' });
+
+    const assembly = await voterRepo.findAssemblyById(assemblyId);
+    if (!assembly) return res.status(404).json({ error: 'Assembly not found' });
+    if (!ensureResourceMatchesActorParty(req, res, assembly.partyCode)) return undefined;
+
+    return res.json(assembly);
+  });
+
+  router.post('/assemblies/:id/wards', authenticateAdmin, async (req, res) => {
+    const assemblyId = parsePositiveInt(req.params.id);
+    if (!assemblyId) return res.status(400).json({ error: 'Valid numeric assembly ID is required' });
+
+    const assembly = await voterRepo.findAssemblyById(assemblyId);
+    if (!assembly) return res.status(404).json({ error: 'Assembly not found' });
+    if (!ensureResourceMatchesActorParty(req, res, assembly.partyCode)) return undefined;
+
+    const wardNo = typeof req.body?.wardNo === 'string' || typeof req.body?.wardNo === 'number'
+      ? String(req.body.wardNo).trim()
+      : '';
+    const wardName = typeof req.body?.wardName === 'string' ? req.body.wardName.trim() : '';
+    const pollingBooth = typeof req.body?.pollingBooth === 'string' && req.body.pollingBooth.trim()
+      ? req.body.pollingBooth.trim()
+      : `${wardName} Booth`;
+    const constituency = typeof req.body?.constituency === 'string' && req.body.constituency.trim()
+      ? req.body.constituency.trim()
+      : assembly.name;
+    const city = typeof req.body?.city === 'string' && req.body.city.trim() ? req.body.city.trim() : (assembly.city || 'Pune');
+    const state = typeof req.body?.state === 'string' && req.body.state.trim() ? req.body.state.trim() : (assembly.state || 'Maharashtra');
+    const pincode = typeof req.body?.pincode === 'string' && req.body.pincode.trim() ? req.body.pincode.trim() : '411001';
+
+    if (!wardNo || !wardName) {
+      return res.status(400).json({ error: 'wardNo and wardName are required' });
+    }
+
+    const created = await voterRepo.createWard(assembly.partyCode, {
+      wardNo,
+      wardName,
+      pollingBooth,
+      constituency,
+      city,
+      state,
+      pincode,
+      assemblyId,
+    });
+    return res.status(201).json(created);
+  });
+
   function createAdminVisitedVotersHandler(visitType) {
     return async function handleAdminVisitedVoters(req, res) {
       const partyCode = resolveScopedPartyCode(req, res, req.query.partyCode);
